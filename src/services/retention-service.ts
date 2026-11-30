@@ -8,7 +8,7 @@ import type {
     TransactionsRepository,
 } from "../interfaces/repositories.js";
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
-import type { PartitionRange, RetentionPurgeResult } from "../interfaces/pipeline.js";
+import type { RetentionPurgeResult } from "../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
 
 export interface RetentionServiceConfig {
@@ -95,7 +95,12 @@ export class RetentionService {
             }
 
             const partitionRanges = await this.eventsRepository.listPartitionRanges(chainId, transaction);
-            const alignedPurgeToBlock = findAlignedPurgeToBlock(partitionRanges, purgeToBlock);
+            const outdatedPartitionLastBlocks = partitionRanges
+                .map((range) => range.toBlockExclusive - 1)
+                .filter((lastBlock) => lastBlock <= purgeToBlock);
+            const alignedPurgeToBlock = outdatedPartitionLastBlocks.length === 0
+                ? null
+                : Math.max(...outdatedPartitionLastBlocks);
             if (alignedPurgeToBlock === null) {
                 this.logger.debug("retention_purge_skipped_no_complete_partition", {
                     chainId,
@@ -158,19 +163,4 @@ export class RetentionService {
             toBlock,
         });
     }
-}
-
-function findAlignedPurgeToBlock(
-    partitionRanges: readonly PartitionRange[],
-    purgeToBlock: BlockNumber,
-): BlockNumber | null {
-    let alignedPurgeToBlock: BlockNumber | null = null;
-    for (const range of partitionRanges) {
-        const lastBlock = range.toBlockExclusive - 1;
-        if (lastBlock <= purgeToBlock && (alignedPurgeToBlock === null || lastBlock > alignedPurgeToBlock)) {
-            alignedPurgeToBlock = lastBlock;
-        }
-    }
-
-    return alignedPurgeToBlock;
 }
