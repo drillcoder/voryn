@@ -1,3 +1,10 @@
+## [1.6.0](https://github.com/drillcoder/voryn/compare/v1.5.1...v1.6.0) (2026-11-30)
+
+### Features
+
+* **postgres:** partition events and transactions by chain and block range ([16b8b01](https://github.com/drillcoder/voryn/commit/16b8b012dd5d347204394e45fd2ea42383fe86b0))
+* **workers:** validate numeric worker options ([bbec47f](https://github.com/drillcoder/voryn/commit/bbec47ff7d3c93b8f40a6afc87e2658ad5c868f5))
+
 ## [1.5.1](https://github.com/drillcoder/voryn/compare/v1.5.0...v1.5.1) (2026-11-25)
 
 ### Bug Fixes
