@@ -7,7 +7,10 @@ import type { RetryAllFailedBlockJobsResult, RetryFailedBlockJobsResult } from "
 import type { BlockNumber } from "../types/chain.js";
 import { PostgresBlockJobsRepository } from "../repositories/postgres/block-jobs-repository.js";
 import { resolveDbDependencies, resolveLogger } from "../runtime/resolvers.js";
-import { BlockJobRecoveryService } from "../services/block-job-recovery-service.js";
+import {
+    BlockJobRecoveryService,
+    validateBlockJobRecoveryServiceConfig,
+} from "../services/block-job-recovery-service.js";
 
 export interface BlockJobRecoveryDatabaseDependencies {
     blockJobsRepository: BlockJobsRepository;
@@ -20,10 +23,11 @@ export type BlockJobRecoveryOptions =
 
 export class BlockJobRecovery {
     static async create(options: BlockJobRecoveryOptions): Promise<BlockJobRecovery> {
-        const logger = resolveLogger(options);
         const serviceConfig: BlockJobRecoveryServiceConfig = {
             chainId: options.chainId,
         };
+        validateBlockJobRecoveryServiceConfig(serviceConfig);
+        const logger = resolveLogger(options);
         const { dependencies, dispose } = await resolveDbDependencies<BlockJobRecoveryDatabaseDependencies>(
             options,
             logger,

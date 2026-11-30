@@ -119,3 +119,14 @@ test("block job recovery builds postgres repository by default with db url", asy
 
     endSpy.mockRestore();
 });
+
+test.each([0, -1, 1.5, Number.NaN])("block job recovery create rejects chain id %p before creating its pool", async (
+    chainId,
+) => {
+    await expect(BlockJobRecovery.create({
+        logLevel: "error",
+        chainId,
+        dbUrl: "postgresql://voryn:voryn@127.0.0.1:5432/voryn",
+    })).rejects.toThrow("BlockJobRecovery chainId must be a positive safe integer");
+    expect(validatePostgresSchema).not.toHaveBeenCalled();
+});

@@ -619,25 +619,6 @@ test("reaction service reports transaction stream when transaction chain cursor 
     await expect(service.execute()).rejects.toThrow("Chain cursor is missing for transaction reaction chain 5");
 });
 
-test.each([-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
-    "reaction service rejects invalid confirmations",
-    (confirmations) => {
-        expect(() => new ReactionService({
-            config: { ...config, confirmations },
-            streamType: "event",
-            filter: () => true,
-            handler: async () => undefined,
-            blocksRepository: createNoopBlocksRepository(),
-            chainCursorRepository: createChainCursorRepository(),
-            transactionManager,
-            workerCursorsRepository: createWorkerCursorsRepository(
-                { lastBlockNumber: 1, lastTransactionIndex: 0, lastLogIndex: 0 },
-            ),
-            eventsRepository: createEventsRepository(),
-        })).toThrow("Reaction confirmations must be a non-negative safe integer");
-    },
-);
-
 test("reaction service limits reads by confirmations from the enqueued head", async () => {
     const listCalls: unknown[] = [];
     const service = new ReactionService({

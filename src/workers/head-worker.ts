@@ -20,7 +20,7 @@ import { PostgresChainCursorRepository } from "../repositories/postgres/chain-cu
 import { PostgresEventsRepository } from "../repositories/postgres/events-repository.js";
 import { PostgresTransactionsRepository } from "../repositories/postgres/transactions-repository.js";
 import type { HeadServiceConfig } from "../services/head-service.js";
-import { HeadService } from "../services/head-service.js";
+import { HeadService, validateHeadServiceConfig } from "../services/head-service.js";
 import { HEAD_WORKER_LOCK_KEY_BASE } from "./worker-lock-keys.js";
 import {
     combineDisposers,
@@ -55,8 +55,6 @@ export type HeadWorkerOptions =
 
 export class HeadWorker extends SingletonPollingWorker {
     static async create(options: HeadWorkerOptions): Promise<HeadWorker> {
-        const logger = resolveLogger(options);
-        const resolvedSource = await resolveSingleBlockSource(options.sourceConfig, logger);
         const serviceConfig: HeadServiceConfig = {
             chainId: resolveSingleChainId(options.sourceConfig),
             delayBetweenTicksMs: options.delayBetweenTicksMs,
@@ -64,6 +62,9 @@ export class HeadWorker extends SingletonPollingWorker {
             partitionSizeBlocks: options.partitionSizeBlocks,
             initialBlock: options.initialBlock,
         };
+        validateHeadServiceConfig(serviceConfig);
+        const logger = resolveLogger(options);
+        const resolvedSource = await resolveSingleBlockSource(options.sourceConfig, logger);
         let dbDispose: (() => Promise<void>) | undefined;
         try {
             const { dependencies, dispose } = await resolveDbDependencies<HeadWorkerDatabaseDependencies>(

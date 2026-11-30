@@ -64,3 +64,39 @@ test("sequencer worker create wires service execution", async () => {
         maxBlocksPerTick: 1,
     });
 });
+
+test.each([
+    { option: { maxBlocksPerTick: 0 }, error: "Sequencer maxBlocksPerTick must be a positive safe integer" },
+    { option: { maxBlocksPerTick: Number.NaN }, error: "Sequencer maxBlocksPerTick must be a positive safe integer" },
+    {
+        option: { delayBetweenTicksMs: 1.5 },
+        error: "Sequencer delayBetweenTicksMs must be a non-negative safe integer",
+    },
+    { option: { chainId: -1 }, error: "Sequencer chainId must be a positive safe integer" },
+])("sequencer worker create rejects $option", async ({ option, error }) => {
+    const { chainId = 10, ...numericOptions } = option;
+    const source: BlockSource = {
+        getLatestBlockNumber: async () => { throw new Error("not expected"); },
+        getLatestBlock: async () => { throw new Error("not expected"); },
+        getBlock: async () => { throw new Error("not expected"); },
+        getBlockData: async () => { throw new Error("not expected"); },
+    };
+
+    await expect(SequencerWorker.create({
+        logLevel: "error",
+        delayBetweenTicksMs: 1000,
+        maxBlocksPerTick: 1,
+        ...numericOptions,
+        sourceConfig: { chainId, source },
+        overrides: {
+            chainCursorRepository: createNoopChainCursorRepository(),
+            blocksRepository: createNoopBlocksRepository(),
+            transactionsRepository: createNoopTransactionsRepository(),
+            eventsRepository: createNoopEventsRepository(),
+            blockJobsRepository: createNoopBlockJobsRepository(),
+            workerCursorsRepository: createNoopWorkerCursorsRepository(),
+            transactionManager,
+            leaderLock,
+        },
+    })).rejects.toThrow(error);
+});

@@ -117,20 +117,36 @@ test("head worker reports an invalid initialBlock from its tick without creating
     expect(enqueueRange).not.toHaveBeenCalled();
 });
 
-test("head worker create rejects an invalid partition size", async () => {
+interface InvalidHeadOption {
+    option: Partial<Pick<HeadWorkerOptions, "delayBetweenTicksMs" | "depthBlocks" | "partitionSizeBlocks">> & {
+        chainId?: number;
+    };
+    error: string;
+}
+
+test.each<InvalidHeadOption>([
+    { option: { partitionSizeBlocks: 0 }, error: "Head partitionSizeBlocks must be a positive safe integer" },
+    { option: { partitionSizeBlocks: 1.5 }, error: "Head partitionSizeBlocks must be a positive safe integer" },
+    { option: { depthBlocks: Number.NaN }, error: "Head depthBlocks must be a positive safe integer" },
+    { option: { depthBlocks: 0 }, error: "Head depthBlocks must be a positive safe integer" },
+    { option: { delayBetweenTicksMs: -1 }, error: "Head delayBetweenTicksMs must be a non-negative safe integer" },
+    { option: { chainId: 0 }, error: "Head chainId must be a positive safe integer" },
+])("head worker create rejects $option", async ({ option, error }) => {
     const source: BlockSource = {
         getLatestBlockNumber: async () => { throw new Error("not expected"); },
         getLatestBlock: async () => { throw new Error("not expected"); },
         getBlock: async () => { throw new Error("not expected"); },
         getBlockData: async () => { throw new Error("not expected"); },
     };
+    const { chainId = 7, ...numericOptions } = option;
 
     await expect(HeadWorker.create({
         logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-        sourceConfig: { chainId: 7, source },
+        sourceConfig: { chainId, source },
         delayBetweenTicksMs: 1000,
         depthBlocks: 10,
-        partitionSizeBlocks: 0,
+        partitionSizeBlocks: 1000,
+        ...numericOptions,
         overrides: {
             chainCursorRepository: createNoopChainCursorRepository(),
             blockJobsRepository: createNoopBlockJobsRepository(),
@@ -140,5 +156,34 @@ test("head worker create rejects an invalid partition size", async () => {
             transactionManager,
             leaderLock,
         },
-    })).rejects.toThrow("Head partitionSizeBlocks must be a positive safe integer");
+    })).rejects.toThrow(error);
+});
+
+test("head worker create accepts a zero delay between ticks", async () => {
+    const worker = await HeadWorker.create({
+        logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+        sourceConfig: {
+            chainId: 7,
+            source: {
+                getLatestBlockNumber: async () => { throw new Error("not expected"); },
+                getLatestBlock: async () => { throw new Error("not expected"); },
+                getBlock: async () => { throw new Error("not expected"); },
+                getBlockData: async () => { throw new Error("not expected"); },
+            },
+        },
+        delayBetweenTicksMs: 0,
+        depthBlocks: 10,
+        partitionSizeBlocks: 1000,
+        overrides: {
+            chainCursorRepository: createNoopChainCursorRepository(),
+            blockJobsRepository: createNoopBlockJobsRepository(),
+            blocksRepository: createNoopBlocksRepository(),
+            transactionsRepository: createNoopTransactionsRepository(),
+            eventsRepository: createNoopEventsRepository(),
+            transactionManager,
+            leaderLock,
+        },
+    });
+
+    expect(worker).toBeInstanceOf(HeadWorker);
 });

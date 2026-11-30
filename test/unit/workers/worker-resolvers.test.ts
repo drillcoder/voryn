@@ -6,6 +6,7 @@ import type { LeaderLock } from "../../../src/interfaces/leader-lock.js";
 import { ConsoleLogger } from "../../../src/loggers/console-logger.js";
 import { PostgresBlocksRepository } from "../../../src/repositories/postgres/blocks-repository.js";
 import { PostgresLeaderLock } from "../../../src/postgres/leader-lock.js";
+import { BlockJobRecovery } from "../../../src/recovery/block-job-recovery.js";
 import { validatePostgresSchema } from "../../../src/postgres/schema.js";
 import type { FetchService } from "../../../src/services/fetch-service.js";
 import { EventReactionWorker } from "../../../src/workers/event-reaction-worker.js";
@@ -442,14 +443,86 @@ const failingLock = (error: Error): LeaderLock => ({
     onLost: () => { throw error; },
 });
 
-test.each(databaseFactories.slice(0, 2))("$name closes its database pool for invalid confirmations",
+test.each(databaseFactories.slice(0, 2))("$name rejects invalid confirmations before creating its database pool",
 async ({ create }) => {
     const end = vi.spyOn(Pool.prototype, "end").mockResolvedValue();
     try {
         const creation = create(leaderLock, dbUrl, -1);
         await expect(creation).rejects.toThrow("Reaction confirmations must be a non-negative safe integer");
-        expect(end).toHaveBeenCalledTimes(1);
+        expect(validatePostgresSchema).not.toHaveBeenCalled();
+        expect(end).not.toHaveBeenCalled();
     } finally {
+        end.mockRestore();
+    }
+});
+
+const reactionFactories = [
+    { name: "event", create: (options: Partial<ReactionServiceConfig>) => EventReactionWorker.create({
+        ...reactionConfig, ...options, logLevel: "error", filter: () => true, handler: eventHandler,
+        overrides: customDependencies(leaderLock),
+    }) },
+    { name: "transaction", create: (options: Partial<ReactionServiceConfig>) => TransactionReactionWorker.create({
+        ...reactionConfig, ...options, logLevel: "error", filter: () => true, handler: transactionHandler,
+        overrides: customDependencies(leaderLock),
+    }) },
+];
+
+const invalidReactionOptions: Array<{ option: Partial<ReactionServiceConfig>; error: string }> = [
+    { option: { batchSize: 0 }, error: "Reaction batchSize must be a positive safe integer" },
+    { option: { batchSize: 2.5 }, error: "Reaction batchSize must be a positive safe integer" },
+    { option: { confirmations: 1.5 }, error: "Reaction confirmations must be a non-negative safe integer" },
+    { option: { confirmations: Number.NaN }, error: "Reaction confirmations must be a non-negative safe integer" },
+    { option: { delayBetweenTicksMs: -1 }, error: "Reaction delayBetweenTicksMs must be a non-negative safe integer" },
+    { option: { chainId: 0 }, error: "Reaction chainId must be a positive safe integer" },
+];
+
+test.each(reactionFactories.flatMap(({ name, create }) => invalidReactionOptions.map((invalid) => ({
+    name,
+    create,
+    ...invalid,
+}))))("$name reaction worker rejects $option", async ({ create, option, error }) => {
+    await expect(create(option)).rejects.toThrow(error);
+});
+
+test.each(reactionFactories)("$name reaction worker accepts zero confirmations and zero delay", async ({ create }) => {
+    const worker = await create({ confirmations: 0, delayBetweenTicksMs: 0 });
+
+    await worker.stop();
+});
+
+test.each([
+    { name: "head", create: () => HeadWorker.create({
+        delayBetweenTicksMs: 1000, depthBlocks: Number.NaN, partitionSizeBlocks: 1000, logLevel: "error",
+        sourceConfig: rpcSourceConfig(), dbUrl,
+    }), error: "Head depthBlocks must be a positive safe integer" },
+    { name: "fetch", create: () => FetchWorker.create({
+        ...fetchConfig, fetchBatchSize: 0, logLevel: "error", sourceConfig: rpcSourceConfig(), dbUrl,
+    }), error: "Fetch fetchBatchSize must be a positive safe integer" },
+    { name: "sequencer", create: () => SequencerWorker.create({
+        delayBetweenTicksMs: 1000, maxBlocksPerTick: 0, logLevel: "error", sourceConfig: rpcSourceConfig(), dbUrl,
+    }), error: "Sequencer maxBlocksPerTick must be a positive safe integer" },
+    { name: "retention", create: () => RetentionWorker.create({
+        chainId: 1, delayBetweenTicksMs: 1000, retentionDepthBlocks: 0, logLevel: "error", dbUrl,
+    }), error: "Retention retentionDepthBlocks must be a positive safe integer" },
+    { name: "event reaction", create: () => EventReactionWorker.create({
+        ...reactionConfig, batchSize: 0, logLevel: "error", handler: eventHandler, dbUrl,
+    }), error: "Reaction batchSize must be a positive safe integer" },
+    { name: "transaction reaction", create: () => TransactionReactionWorker.create({
+        ...reactionConfig, batchSize: 0, logLevel: "error", handler: transactionHandler, dbUrl,
+    }), error: "Reaction batchSize must be a positive safe integer" },
+    { name: "block job recovery", create: () => BlockJobRecovery.create({
+        chainId: 0, logLevel: "error", dbUrl,
+    }), error: "BlockJobRecovery chainId must be a positive safe integer" },
+])("$name rejects an invalid option before creating its RPC source or database pool", async ({ create, error }) => {
+    const createSource = vi.spyOn(EthersBlockSource, "create");
+    const end = vi.spyOn(Pool.prototype, "end").mockResolvedValue();
+    try {
+        await expect(create()).rejects.toThrow(error);
+        expect(createSource).not.toHaveBeenCalled();
+        expect(validatePostgresSchema).not.toHaveBeenCalled();
+        expect(end).not.toHaveBeenCalled();
+    } finally {
+        createSource.mockRestore();
         end.mockRestore();
     }
 });
@@ -509,35 +582,5 @@ async ({ create }) => {
         expect(end).toHaveBeenCalledTimes(1);
     } finally {
         end.mockRestore();
-    }
-});
-
-test.each([false, true])("fetch cleans both resources after configuration failure (cleanup fails: %s)",
-async (cleanupFails) => {
-    const error = new Error("configuration read failed");
-    const cleanupError = new Error("pool close failed");
-    const end = vi.spyOn(Pool.prototype, "end");
-    if (cleanupFails) {
-        end.mockRejectedValue(cleanupError);
-    } else {
-        end.mockResolvedValue();
-    }
-    const close = vi.spyOn(RpcPoolManager.prototype, "close");
-    try {
-        const creation = FetchWorker.create({
-            ...fetchConfig, logLevel: "error", sourceConfig: rpcSourceConfig(), dbUrl,
-            get fetchBatchSize(): number { throw error; },
-        });
-        if (cleanupFails) {
-            await expect(creation).rejects.toBeInstanceOf(AggregateError);
-            await expect(creation).rejects.toMatchObject({ errors: [error, cleanupError] });
-        } else {
-            await expect(creation).rejects.toBe(error);
-        }
-        expect(end).toHaveBeenCalledTimes(1);
-        expect(close).toHaveBeenCalledTimes(1);
-    } finally {
-        end.mockRestore();
-        close.mockRestore();
     }
 });

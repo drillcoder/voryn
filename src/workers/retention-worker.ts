@@ -18,7 +18,7 @@ import { PostgresChainCursorRepository } from "../repositories/postgres/chain-cu
 import { PostgresEventsRepository } from "../repositories/postgres/events-repository.js";
 import { PostgresTransactionsRepository } from "../repositories/postgres/transactions-repository.js";
 import type { RetentionServiceConfig } from "../services/retention-service.js";
-import { RetentionService } from "../services/retention-service.js";
+import { RetentionService, validateRetentionServiceConfig } from "../services/retention-service.js";
 import { RETENTION_WORKER_LOCK_KEY_BASE } from "./worker-lock-keys.js";
 import { disposeAfterError, resolveDbDependencies, resolveLogger } from "../runtime/resolvers.js";
 import { SingletonPollingWorker } from "./singleton-polling-worker.js";
@@ -40,12 +40,13 @@ export type RetentionWorkerOptions =
 
 export class RetentionWorker extends SingletonPollingWorker {
     static async create(options: RetentionWorkerOptions): Promise<RetentionWorker> {
-        const logger = resolveLogger(options);
         const serviceConfig: RetentionServiceConfig = {
             chainId: options.chainId,
             delayBetweenTicksMs: options.delayBetweenTicksMs,
             retentionDepthBlocks: options.retentionDepthBlocks,
         };
+        validateRetentionServiceConfig(serviceConfig);
+        const logger = resolveLogger(options);
         const { dependencies, dispose } = await resolveDbDependencies<RetentionWorkerDatabaseDependencies>(
             options,
             logger,

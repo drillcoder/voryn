@@ -3,9 +3,14 @@ import type { BlockJobsRepository } from "../interfaces/repositories.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
 import type { RetryAllFailedBlockJobsResult, RetryFailedBlockJobsResult } from "../interfaces/recovery.js";
 import { noopLogger } from "../interfaces/logger.js";
+import { assertPositiveSafeInteger } from "../utils/options.js";
 
 export interface BlockJobRecoveryServiceConfig {
     chainId: ChainId;
+}
+
+export function validateBlockJobRecoveryServiceConfig(config: BlockJobRecoveryServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "BlockJobRecovery chainId");
 }
 
 export class BlockJobRecoveryService {

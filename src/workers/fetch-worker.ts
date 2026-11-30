@@ -9,7 +9,7 @@ import { PostgresBlocksRepository } from "../repositories/postgres/blocks-reposi
 import { PostgresEventsRepository } from "../repositories/postgres/events-repository.js";
 import { PostgresTransactionsRepository } from "../repositories/postgres/transactions-repository.js";
 import type { FetchServiceConfig } from "../services/fetch-service.js";
-import { FetchService } from "../services/fetch-service.js";
+import { FetchService, validateFetchServiceConfig } from "../services/fetch-service.js";
 import {
     combineDisposers,
     disposeAfterError,
@@ -51,6 +51,18 @@ export type FetchWorkerOptions =
 
 export class FetchWorker extends PollingWorker {
     static async create(options: FetchWorkerOptions): Promise<FetchWorker> {
+        const serviceConfig: FetchServiceConfig = {
+            chainId: resolveSingleChainId(options.sourceConfig),
+            delayBetweenTicksMs: options.delayBetweenTicksMs,
+            fetchBatchSize: options.fetchBatchSize,
+            fetchConcurrency: options.fetchConcurrency,
+            fetchClaimTtlMs: options.fetchClaimTtlMs,
+            retryMaxAttempts: options.retryMaxAttempts,
+            retryBaseDelayMs: options.retryBaseDelayMs,
+            retryMaxDelayMs: options.retryMaxDelayMs,
+            instanceId: randomUUID(),
+        };
+        validateFetchServiceConfig(serviceConfig);
         const logger = resolveLogger(options);
         const resolvedSource = await resolveSingleBlockSource(options.sourceConfig, logger);
         let dbDispose: (() => Promise<void>) | undefined;
@@ -67,17 +79,6 @@ export class FetchWorker extends PollingWorker {
                 }),
             );
             dbDispose = dispose;
-            const serviceConfig: FetchServiceConfig = {
-                chainId: resolveSingleChainId(options.sourceConfig),
-                delayBetweenTicksMs: options.delayBetweenTicksMs,
-                fetchBatchSize: options.fetchBatchSize,
-                fetchConcurrency: options.fetchConcurrency,
-                fetchClaimTtlMs: options.fetchClaimTtlMs,
-                retryMaxAttempts: options.retryMaxAttempts,
-                retryBaseDelayMs: options.retryBaseDelayMs,
-                retryMaxDelayMs: options.retryMaxDelayMs,
-                instanceId: randomUUID(),
-            };
             const service = new FetchService(
                 serviceConfig,
                 resolvedSource.source,

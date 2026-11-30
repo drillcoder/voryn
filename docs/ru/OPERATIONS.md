@@ -47,9 +47,19 @@ await worker.start();
 
 ## Options воркеров
 
+Фабрики всех воркеров и `BlockJobRecovery.create()` проверяют числовые options до создания пула БД и RPC-подключения.
+Неверное значение отклоняет `create()` ошибкой, в которой названы компонент и option, например
+`Head depthBlocks must be a positive safe integer`. Voryn никогда не подменяет неверное значение молча:
+
+- `chainId`, `depthBlocks`, `partitionSizeBlocks`, `fetchBatchSize`, `fetchConcurrency`, `fetchClaimTtlMs`,
+  `retryMaxAttempts`, `retryBaseDelayMs`, `retryMaxDelayMs`, `maxBlocksPerTick`, `retentionDepthBlocks` и
+  `batchSize` должны быть положительными безопасными целыми.
+- `delayBetweenTicksMs` и `confirmations` должны быть неотрицательными безопасными целыми.
+- `retryMaxDelayMs` не может быть меньше `retryBaseDelayMs`.
+
 Общие options:
 
-- `delayBetweenTicksMs`: пауза между ticks воркера.
+- `delayBetweenTicksMs`: пауза между ticks воркера. `0` запускает следующий tick сразу после предыдущего.
 - `dbUrl`: строка подключения к PostgreSQL, если зависимости не переданы через `overrides`.
 - `logLevel` или `logger`: встроенный уровень логирования или свой logger.
 - `sourceConfig`: конфигурация block source для `HeadWorker`, `FetchWorker` и `SequencerWorker`. Для пользовательского
@@ -80,7 +90,7 @@ RPC pool полностью повторяет допустимую операц
 - `fetchClaimTtlMs`: время, после которого зависший job в статусе `fetching` можно забрать повторно.
 - `retryMaxAttempts`: максимальное число fetch attempts до того, как job остается в `failed`.
 - `retryBaseDelayMs`: начальная задержка retry после ошибки fetch.
-- `retryMaxDelayMs`: максимальная задержка retry после повторных ошибок fetch.
+- `retryMaxDelayMs`: максимальная задержка retry после повторных ошибок fetch; не меньше `retryBaseDelayMs`.
 
 `SequencerWorker`:
 

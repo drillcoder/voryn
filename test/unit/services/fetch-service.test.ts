@@ -474,8 +474,6 @@ test.each([
     { attempts: 2, limit: 3, base: 1000, max: 10000, delay: 2000 },
     { attempts: 3, limit: 3, base: 1000, max: 10000, delay: null },
     { attempts: 5, limit: 6, base: 1000, max: 10000, delay: 10000 },
-    { attempts: 1, limit: 3, base: 0, max: 0, delay: 1 },
-    { attempts: 2, limit: 3, base: 1000, max: 100, delay: 1000 },
 ])("fetch uses claimed attempt $attempts with limit $limit, base $base and max $max", async ({
     attempts, limit, base, max, delay,
 }) => {
@@ -562,28 +560,6 @@ test("fetch service swallows claim-lost race without failing tick", async () => 
 
     await expect(worker.execute()).resolves.toBeUndefined();
     expect(logger.warn).toHaveBeenCalled();
-});
-
-test("fetch service tries at least one claim when batch size is zero", async () => {
-    let claims = 0;
-    const worker = new FetchService(
-        { ...config, fetchBatchSize: 0 },
-        createSource(async () => blockPayload),
-        createBlockJobsRepository({
-            claimForFetch: async () => {
-                claims += 1;
-                return null;
-            },
-        }),
-        createBlocksRepository(),
-        createTransactionsRepository(),
-        createEventsRepository(),
-        createPassThroughManager(),
-    );
-
-    await worker.execute();
-
-    expect(claims).toBe(1);
 });
 
 test("fetch service sets nextRetryAt=null when max attempts reached", async () => {

@@ -14,6 +14,7 @@ import type {
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
 import type { StreamType } from "../types/pipeline.js";
+import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
 
 export interface ReactionServiceConfig {
     chainId: ChainId;
@@ -22,6 +23,13 @@ export interface ReactionServiceConfig {
     batchSize: number;
     confirmations: number;
     initialBlock?: BlockNumber;
+}
+
+export function validateReactionServiceConfig(config: ReactionServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "Reaction chainId");
+    assertNonNegativeSafeInteger(config.delayBetweenTicksMs, "Reaction delayBetweenTicksMs");
+    assertPositiveSafeInteger(config.batchSize, "Reaction batchSize");
+    assertNonNegativeSafeInteger(config.confirmations, "Reaction confirmations");
 }
 
 interface ReactionServiceBaseOptions<TStreamType extends StreamType> {
@@ -59,9 +67,6 @@ export class ReactionService<TContext = undefined> {
     private readonly logger: Logger;
 
     constructor(private readonly options: ReactionServiceOptions<TContext>) {
-        if (!Number.isSafeInteger(options.config.confirmations) || options.config.confirmations < 0) {
-            throw new Error("Reaction confirmations must be a non-negative safe integer");
-        }
         this.logger = options.logger ?? noopLogger;
     }
 

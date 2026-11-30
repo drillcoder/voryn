@@ -44,3 +44,29 @@ test("retention worker create wires service execution", async () => {
         retentionDepthBlocks: 100,
     });
 });
+
+const RETENTION_DEPTH_ERROR = "Retention retentionDepthBlocks must be a positive safe integer";
+
+test.each([
+    { option: { retentionDepthBlocks: 0 }, error: RETENTION_DEPTH_ERROR },
+    { option: { retentionDepthBlocks: Number.NaN }, error: RETENTION_DEPTH_ERROR },
+    { option: { delayBetweenTicksMs: -1 }, error: "Retention delayBetweenTicksMs must be a non-negative safe integer" },
+    { option: { chainId: 0 }, error: "Retention chainId must be a positive safe integer" },
+])("retention worker create rejects $option", async ({ option, error }) => {
+    await expect(RetentionWorker.create({
+        logLevel: "error",
+        chainId: 11,
+        delayBetweenTicksMs: 1000,
+        retentionDepthBlocks: 100,
+        ...option,
+        overrides: {
+            chainCursorRepository: createNoopChainCursorRepository(),
+            blockJobsRepository: createNoopBlockJobsRepository(),
+            blocksRepository: createNoopBlocksRepository(),
+            transactionsRepository: createNoopTransactionsRepository(),
+            eventsRepository: createNoopEventsRepository(),
+            transactionManager,
+            leaderLock,
+        },
+    })).rejects.toThrow(error);
+});

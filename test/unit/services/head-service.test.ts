@@ -336,27 +336,6 @@ test("head service enqueues and updates cursor in transaction", async () => {
     });
 });
 
-test.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
-    "head service rejects partitionSizeBlocks %p",
-    (partitionSizeBlocks) => {
-        expect(() => new HeadService(
-            { ...config, partitionSizeBlocks },
-            {
-                getLatestBlockNumber: async () => 0,
-                getLatestBlock: async () => { throw new Error("not used"); },
-                getBlock: async () => { throw new Error("not used"); },
-                getBlockData: async () => { throw new Error("not used"); },
-            },
-            createNoopChainCursorRepository(),
-            createBlockJobsRepository(),
-            createBlocksRepository(),
-            createTransactionsRepository(),
-            createEventsRepository(),
-            transactionManager,
-        )).toThrow("Head partitionSizeBlocks must be a positive safe integer");
-    },
-);
-
 test("head service does not enqueue jobs when partitions cannot be created", async () => {
     const calls: unknown[] = [];
     const { manager, transaction } = createPassThroughManager();

@@ -10,11 +10,18 @@ import type {
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { RetentionPurgeResult } from "../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
+import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
 
 export interface RetentionServiceConfig {
     chainId: ChainId;
     delayBetweenTicksMs: number;
     retentionDepthBlocks: number;
+}
+
+export function validateRetentionServiceConfig(config: RetentionServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "Retention chainId");
+    assertNonNegativeSafeInteger(config.delayBetweenTicksMs, "Retention delayBetweenTicksMs");
+    assertPositiveSafeInteger(config.retentionDepthBlocks, "Retention retentionDepthBlocks");
 }
 
 const EMPTY_PURGE_RESULT: RetentionPurgeResult = {

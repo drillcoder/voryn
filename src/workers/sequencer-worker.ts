@@ -21,7 +21,7 @@ import { PostgresEventsRepository } from "../repositories/postgres/events-reposi
 import { PostgresTransactionsRepository } from "../repositories/postgres/transactions-repository.js";
 import { PostgresWorkerCursorsRepository } from "../repositories/postgres/worker-cursors-repository.js";
 import type { SequencerServiceConfig } from "../services/sequencer-service.js";
-import { SequencerService } from "../services/sequencer-service.js";
+import { SequencerService, validateSequencerServiceConfig } from "../services/sequencer-service.js";
 import { SEQUENCER_WORKER_LOCK_KEY_BASE } from "./worker-lock-keys.js";
 import {
     combineDisposers,
@@ -55,13 +55,14 @@ export type SequencerWorkerOptions =
 
 export class SequencerWorker extends SingletonPollingWorker {
     static async create(options: SequencerWorkerOptions): Promise<SequencerWorker> {
-        const logger = resolveLogger(options);
-        const resolvedSource = await resolveSingleBlockSource(options.sourceConfig, logger);
         const serviceConfig: SequencerServiceConfig = {
             chainId: resolveSingleChainId(options.sourceConfig),
             delayBetweenTicksMs: options.delayBetweenTicksMs,
             maxBlocksPerTick: options.maxBlocksPerTick,
         };
+        validateSequencerServiceConfig(serviceConfig);
+        const logger = resolveLogger(options);
+        const resolvedSource = await resolveSingleBlockSource(options.sourceConfig, logger);
         let dbDispose: (() => Promise<void>) | undefined;
         try {
             const { dependencies, dispose } = await resolveDbDependencies<SequencerWorkerDatabaseDependencies>(

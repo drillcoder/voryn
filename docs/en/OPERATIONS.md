@@ -47,9 +47,19 @@ Use this order for a new environment:
 
 ## Worker Options
 
+Every worker factory and `BlockJobRecovery.create()` check numeric options before opening a database pool or an RPC
+connection. An invalid value rejects `create()` with an error that names the component and the option, for example
+`Head depthBlocks must be a positive safe integer`. Voryn never replaces an invalid value silently:
+
+- `chainId`, `depthBlocks`, `partitionSizeBlocks`, `fetchBatchSize`, `fetchConcurrency`, `fetchClaimTtlMs`,
+  `retryMaxAttempts`, `retryBaseDelayMs`, `retryMaxDelayMs`, `maxBlocksPerTick`, `retentionDepthBlocks`, and
+  `batchSize` must be positive safe integers.
+- `delayBetweenTicksMs` and `confirmations` must be non-negative safe integers.
+- `retryMaxDelayMs` must not be less than `retryBaseDelayMs`.
+
 Common options:
 
-- `delayBetweenTicksMs`: pause between worker ticks.
+- `delayBetweenTicksMs`: pause between worker ticks. `0` starts the next tick right after the previous one.
 - `dbUrl`: PostgreSQL connection string, unless dependencies are provided through `overrides`.
 - `logLevel` or `logger`: built-in log level or custom logger.
 - `sourceConfig`: block-source configuration for `HeadWorker`, `FetchWorker`, and `SequencerWorker`. Use either
@@ -81,7 +91,7 @@ query parameters, authorization data, or RPC payloads.
 - `fetchClaimTtlMs`: time after which a stuck `fetching` job can be claimed again.
 - `retryMaxAttempts`: maximum fetch attempts before a job stays `failed`.
 - `retryBaseDelayMs`: initial retry delay after a fetch failure.
-- `retryMaxDelayMs`: maximum retry delay after repeated fetch failures.
+- `retryMaxDelayMs`: maximum retry delay after repeated fetch failures; not less than `retryBaseDelayMs`.
 
 `SequencerWorker`:
 

@@ -11,6 +11,7 @@ import type {
 } from "../interfaces/repositories.js";
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
+import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
 
 export interface HeadServiceConfig {
     chainId: ChainId;
@@ -18,6 +19,13 @@ export interface HeadServiceConfig {
     depthBlocks: number;
     partitionSizeBlocks: number;
     initialBlock?: BlockNumber;
+}
+
+export function validateHeadServiceConfig(config: HeadServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "Head chainId");
+    assertNonNegativeSafeInteger(config.delayBetweenTicksMs, "Head delayBetweenTicksMs");
+    assertPositiveSafeInteger(config.depthBlocks, "Head depthBlocks");
+    assertPositiveSafeInteger(config.partitionSizeBlocks, "Head partitionSizeBlocks");
 }
 
 export class HeadService {
@@ -32,9 +40,6 @@ export class HeadService {
         private readonly transactionManager: TransactionManager,
         private readonly logger: Logger = noopLogger,
     ) {
-        if (!Number.isSafeInteger(config.partitionSizeBlocks) || config.partitionSizeBlocks <= 0) {
-            throw new Error("Head partitionSizeBlocks must be a positive safe integer");
-        }
     }
 
     async execute(): Promise<void> {

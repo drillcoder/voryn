@@ -12,6 +12,7 @@ import type {
 } from "../interfaces/repositories.js";
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { BlockNumber, ChainId, HashHex } from "../types/chain.js";
+import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
 
 interface CommonAncestor {
     blockNumber: BlockNumber;
@@ -22,6 +23,12 @@ export interface SequencerServiceConfig {
     chainId: ChainId;
     delayBetweenTicksMs: number;
     maxBlocksPerTick: number;
+}
+
+export function validateSequencerServiceConfig(config: SequencerServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "Sequencer chainId");
+    assertNonNegativeSafeInteger(config.delayBetweenTicksMs, "Sequencer delayBetweenTicksMs");
+    assertPositiveSafeInteger(config.maxBlocksPerTick, "Sequencer maxBlocksPerTick");
 }
 
 export class SequencerService {
@@ -41,7 +48,7 @@ export class SequencerService {
 
     async execute(): Promise<void> {
         const chainId = this.config.chainId;
-        const maxBlocksPerTick = Math.max(1, this.config.maxBlocksPerTick);
+        const maxBlocksPerTick = this.config.maxBlocksPerTick;
         const committedBlocks: number[] = [];
 
         for (let index = 0; index < maxBlocksPerTick; index++) {

@@ -18,7 +18,7 @@ import { PostgresChainCursorRepository } from "../repositories/postgres/chain-cu
 import { PostgresTransactionsRepository } from "../repositories/postgres/transactions-repository.js";
 import { PostgresWorkerCursorsRepository } from "../repositories/postgres/worker-cursors-repository.js";
 import type { ReactionServiceConfig } from "../services/reaction-service.js";
-import { ReactionService } from "../services/reaction-service.js";
+import { ReactionService, validateReactionServiceConfig } from "../services/reaction-service.js";
 import { disposeAfterError, resolveDbDependencies, resolveLogger } from "../runtime/resolvers.js";
 import { ReactionPollingWorker } from "./reaction-polling-worker.js";
 import { buildReactionWorkerLockKey } from "./worker-lock-keys.js";
@@ -42,7 +42,6 @@ export class TransactionReactionWorker<TContext = undefined> extends ReactionPol
     static async create<TContext = undefined>(
         options: TransactionReactionWorkerOptions<TContext>,
     ): Promise<TransactionReactionWorker<TContext>> {
-        const logger = resolveLogger(options);
         const serviceConfig: ReactionServiceConfig = {
             chainId: options.chainId,
             delayBetweenTicksMs: options.delayBetweenTicksMs,
@@ -51,6 +50,8 @@ export class TransactionReactionWorker<TContext = undefined> extends ReactionPol
             confirmations: options.confirmations,
             initialBlock: options.initialBlock,
         };
+        validateReactionServiceConfig(serviceConfig);
+        const logger = resolveLogger(options);
         const { dependencies, dispose } = await resolveDbDependencies<TransactionReactionWorkerDatabaseDependencies>(
             options,
             logger,

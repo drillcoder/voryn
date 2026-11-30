@@ -11,6 +11,7 @@ import type {
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { ChainId } from "../types/chain.js";
 import { asErrorMessage } from "../utils/errors.js";
+import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
 
 export interface FetchServiceConfig {
     chainId: ChainId;
@@ -22,6 +23,20 @@ export interface FetchServiceConfig {
     retryBaseDelayMs: number;
     retryMaxDelayMs: number;
     instanceId: string;
+}
+
+export function validateFetchServiceConfig(config: FetchServiceConfig): void {
+    assertPositiveSafeInteger(config.chainId, "Fetch chainId");
+    assertNonNegativeSafeInteger(config.delayBetweenTicksMs, "Fetch delayBetweenTicksMs");
+    assertPositiveSafeInteger(config.fetchBatchSize, "Fetch fetchBatchSize");
+    assertPositiveSafeInteger(config.fetchConcurrency, "Fetch fetchConcurrency");
+    assertPositiveSafeInteger(config.fetchClaimTtlMs, "Fetch fetchClaimTtlMs");
+    assertPositiveSafeInteger(config.retryMaxAttempts, "Fetch retryMaxAttempts");
+    assertPositiveSafeInteger(config.retryBaseDelayMs, "Fetch retryBaseDelayMs");
+    assertPositiveSafeInteger(config.retryMaxDelayMs, "Fetch retryMaxDelayMs");
+    if (config.retryMaxDelayMs < config.retryBaseDelayMs) {
+        throw new Error("Fetch retryMaxDelayMs must not be less than retryBaseDelayMs");
+    }
 }
 
 const fetchJobProcessingResult = {
@@ -48,9 +63,9 @@ export class FetchService {
 
     async execute(): Promise<void> {
         const chainId = this.config.chainId;
-        const batchSize = Math.max(1, this.config.fetchBatchSize);
-        const concurrency = Math.max(1, this.config.fetchConcurrency);
-        const staleClaimedBefore = new Date(Date.now() - Math.max(1, this.config.fetchClaimTtlMs));
+        const batchSize = this.config.fetchBatchSize;
+        const concurrency = this.config.fetchConcurrency;
+        const staleClaimedBefore = new Date(Date.now() - this.config.fetchClaimTtlMs);
         const jobs: { job: BlockJob; batchIndex: number }[] = [];
 
         for (let index = 0; index < batchSize; index++) {
@@ -225,10 +240,8 @@ export class FetchService {
             return null;
         }
 
-        const safeBaseDelayMs = Math.max(1, this.config.retryBaseDelayMs);
-        const safeMaxDelayMs = Math.max(safeBaseDelayMs, this.config.retryMaxDelayMs);
         const exp = Math.max(0, attemptNumber - 1);
-        const delayMs = Math.min(safeMaxDelayMs, safeBaseDelayMs * (2 ** exp));
+        const delayMs = Math.min(this.config.retryMaxDelayMs, this.config.retryBaseDelayMs * (2 ** exp));
         return new Date(Date.now() + delayMs);
     }
 
