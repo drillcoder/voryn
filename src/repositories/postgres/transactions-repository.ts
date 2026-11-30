@@ -1,7 +1,8 @@
 import { asAddress, asHash32, asHexData } from "../../utils/hex.js";
 import { parsePgInt } from "../../postgres/pg-parsers.js";
+import { dropTablePartitionsThrough, ensureTablePartitions, listTablePartitionRanges } from "./partitions.js";
 import type { TransactionsRepository } from "../../interfaces/repositories.js";
-import type { PipelineTransaction } from "../../interfaces/pipeline.js";
+import type { PartitionRange, PipelineTransaction } from "../../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../../types/chain.js";
 import type { DbExecutor } from "../../interfaces/db.js";
 
@@ -53,6 +54,7 @@ export class PostgresTransactionsRepository implements TransactionsRepository {
              FROM voryn_transactions
              WHERE chain_id = $1
                AND block_number <= $2
+               AND block_number >= $3
                AND (block_number, transaction_index) > ($3, $4)
              ORDER BY block_number, transaction_index
              LIMIT $5`,
@@ -128,6 +130,34 @@ export class PostgresTransactionsRepository implements TransactionsRepository {
         return deleted.rowCount ?? 0;
     }
 
+    async listPartitionRanges(chainId: ChainId, transaction?: DbExecutor): Promise<PartitionRange[]> {
+        return listTablePartitionRanges(transaction ?? this.pool, "voryn_transactions", chainId);
+    }
+
+    async ensurePartitions(
+        chainId: ChainId,
+        fromBlock: BlockNumber,
+        toBlock: BlockNumber,
+        partitionSizeBlocks: number,
+        transaction: DbExecutor,
+    ): Promise<PartitionRange[]> {
+        return ensureTablePartitions(
+            transaction,
+            "voryn_transactions",
+            chainId,
+            fromBlock,
+            toBlock,
+            partitionSizeBlocks,
+        );
+    }
+
+    async dropPartitionsThrough(
+        chainId: ChainId,
+        throughBlock: BlockNumber,
+        transaction: DbExecutor,
+    ): Promise<number> {
+        return dropTablePartitionsThrough(transaction, "voryn_transactions", chainId, throughBlock);
+    }
 }
 
 function mapTransaction(row: TransactionRow): PipelineTransaction {

@@ -41,6 +41,7 @@ import type {
     LeaderLock,
     Logger,
     LogLevel,
+    PartitionRange,
     PipelineBlock,
     PipelineEvent,
     PipelineMetricsDatabaseDependencies,
@@ -107,6 +108,7 @@ interface PublicApiTypesCompile {
     LeaderLock: LeaderLock;
     Logger: Logger;
     LogLevel: LogLevel;
+    PartitionRange: PartitionRange;
     PipelineBlock: PipelineBlock;
     PipelineEvent: PipelineEvent;
     PipelineMetricsDatabaseDependencies: PipelineMetricsDatabaseDependencies;

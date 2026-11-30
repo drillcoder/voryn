@@ -34,6 +34,7 @@ describe("e2e reaction replay after reorg", () => {
 
     beforeEach(async () => {
         await db.truncatePipelineTables();
+        await db.createDataPartitions(CHAIN_ID, 0, 999);
     });
 
     afterAll(async () => {

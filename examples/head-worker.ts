@@ -15,6 +15,7 @@ import { HeadWorker } from "@drillcoder/voryn";
         },
         delayBetweenTicksMs: 1_000,
         depthBlocks: 65_000,
+        partitionSizeBlocks: 1_000,
     };
 
     const worker = await HeadWorker.create(options);

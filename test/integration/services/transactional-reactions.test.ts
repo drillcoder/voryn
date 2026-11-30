@@ -32,6 +32,7 @@ describe("integration: transactional reactions", () => {
     });
     beforeEach(async () => {
         await context.truncatePipelineTables();
+        await context.createDataPartitions(CHAIN_ID, 0, 999);
         await context.pool.query("TRUNCATE reaction_totals");
     });
     afterAll(async () => { await context.close(); });

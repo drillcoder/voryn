@@ -16,6 +16,7 @@ export interface HeadServiceConfig {
     chainId: ChainId;
     delayBetweenTicksMs: number;
     depthBlocks: number;
+    partitionSizeBlocks: number;
     initialBlock?: BlockNumber;
 }
 
@@ -31,6 +32,9 @@ export class HeadService {
         private readonly transactionManager: TransactionManager,
         private readonly logger: Logger = noopLogger,
     ) {
+        if (!Number.isSafeInteger(config.partitionSizeBlocks) || config.partitionSizeBlocks <= 0) {
+            throw new Error("Head partitionSizeBlocks must be a positive safe integer");
+        }
     }
 
     async execute(): Promise<void> {
@@ -217,6 +221,30 @@ export class HeadService {
                 fromBlock,
             });
             return;
+        }
+
+        await this.transactionsRepository.ensurePartitions(
+            chainId,
+            fromBlock,
+            latestBlock,
+            this.config.partitionSizeBlocks,
+            transaction,
+        );
+        const createdPartitions = await this.eventsRepository.ensurePartitions(
+            chainId,
+            fromBlock,
+            latestBlock,
+            this.config.partitionSizeBlocks,
+            transaction,
+        );
+        if (createdPartitions.length > 0) {
+            this.logger.info("head_partitions_created", {
+                chainId,
+                fromBlock,
+                toBlock: latestBlock,
+                partitionSizeBlocks: this.config.partitionSizeBlocks,
+                partitions: createdPartitions,
+            });
         }
 
         await this.blockJobsRepository.enqueueRange(chainId, fromBlock, latestBlock, transaction);

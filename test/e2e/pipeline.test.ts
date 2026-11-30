@@ -127,6 +127,7 @@ describe("e2e pipeline", () => {
             sourceConfig: { chainId: CHAIN_ID, source },
             delayBetweenTicksMs: 5,
             depthBlocks: 64,
+            partitionSizeBlocks: 2,
             overrides: {
                 chainCursorRepository,
                 blockJobsRepository,

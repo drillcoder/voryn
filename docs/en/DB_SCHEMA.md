@@ -2,6 +2,8 @@
 
 This document describes the fields from [postgres-schema.sql](../../src/sql/postgres-schema.sql).
 
+PostgreSQL 12 or newer with declarative partitioning is required. Voryn is tested on PostgreSQL 16.
+
 ## `voryn_chain_cursor`
 
 Current indexing progress for each network.
@@ -61,6 +63,8 @@ Stored transactions.
 Keys and indexes:
 - PK: (`chain_id`, `block_number`, `transaction_index`)
 
+The table is partitioned, see [Event and transaction partitions](#event-and-transaction-partitions).
+
 ## `voryn_events`
 
 Stored events/logs.
@@ -76,6 +80,32 @@ Stored events/logs.
 
 Keys and indexes:
 - PK: (`chain_id`, `block_number`, `transaction_index`, `log_index`)
+
+The table is partitioned, see [Event and transaction partitions](#event-and-transaction-partitions).
+
+## Event and transaction partitions
+
+`voryn_transactions` and `voryn_events` have two levels:
+
+```text
+voryn_events                      PARTITION BY LIST (chain_id)
+└─ voryn_events_c1                PARTITION BY RANGE (block_number), chain 1
+   ├─ voryn_events_c1_b21000000   blocks [21000000, 21001000)
+   └─ voryn_events_c1_b21001000   blocks [21001000, 21002000)
+```
+
+`voryn_transactions` follows the same layout: `voryn_transactions_c<chainId>` and
+`voryn_transactions_c<chainId>_b<fromBlock>`.
+
+- The SQL schema creates only the parent tables `voryn_events` and `voryn_transactions`, without partitions.
+- `HeadWorker` creates chain tables and range partitions before it enqueues blocks. The `partitionSizeBlocks` option sets
+  the size of a new partition.
+- `RetentionWorker` removes old event and transaction data by whole partitions (`DROP TABLE`).
+- Both tables of one chain always have the same partition ranges.
+- There is no default partition. Inserting an event or a transaction for a block without a partition fails with a
+  database error.
+- `validatePostgresSchema` requires both tables to be partitioned by `LIST (chain_id)`. Regular tables with the same
+  columns fail validation.
 
 ## `voryn_worker_cursors`
 

@@ -49,6 +49,7 @@ export type HeadWorkerOptions =
         sourceConfig: SingleChainSourceConfig;
         delayBetweenTicksMs: number;
         depthBlocks: number;
+        partitionSizeBlocks: number;
         initialBlock?: BlockNumber;
     };
 
@@ -60,6 +61,7 @@ export class HeadWorker extends SingletonPollingWorker {
             chainId: resolveSingleChainId(options.sourceConfig),
             delayBetweenTicksMs: options.delayBetweenTicksMs,
             depthBlocks: options.depthBlocks,
+            partitionSizeBlocks: options.partitionSizeBlocks,
             initialBlock: options.initialBlock,
         };
         let dbDispose: (() => Promise<void>) | undefined;
@@ -126,6 +128,7 @@ export class HeadWorker extends SingletonPollingWorker {
         return {
             chainId: this.serviceConfig.chainId,
             depthBlocks: this.serviceConfig.depthBlocks,
+            partitionSizeBlocks: this.serviceConfig.partitionSizeBlocks,
         };
     }
 }

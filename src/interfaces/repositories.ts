@@ -5,6 +5,7 @@ import type { BlockDataProgress, BlockJobStatusCounts, FailedBlockMetrics } from
 import type {
     BlockJob,
     ChainCursor,
+    PartitionRange,
     PipelineBlock,
     PipelineEvent,
     PipelineTransaction,
@@ -142,6 +143,18 @@ export interface TransactionsRepository {
     ): Promise<number>;
 
     deleteByBlockNumber(chainId: ChainId, blockNumber: BlockNumber, transaction?: DbExecutor): Promise<number>;
+
+    listPartitionRanges(chainId: ChainId, transaction?: DbExecutor): Promise<PartitionRange[]>;
+
+    ensurePartitions(
+        chainId: ChainId,
+        fromBlock: BlockNumber,
+        toBlock: BlockNumber,
+        partitionSizeBlocks: number,
+        transaction: DbExecutor
+    ): Promise<PartitionRange[]>;
+
+    dropPartitionsThrough(chainId: ChainId, throughBlock: BlockNumber, transaction: DbExecutor): Promise<number>;
 }
 
 export interface EventsRepository {
@@ -165,6 +178,18 @@ export interface EventsRepository {
     ): Promise<number>;
 
     deleteByBlockNumber(chainId: ChainId, blockNumber: BlockNumber, transaction?: DbExecutor): Promise<number>;
+
+    listPartitionRanges(chainId: ChainId, transaction?: DbExecutor): Promise<PartitionRange[]>;
+
+    ensurePartitions(
+        chainId: ChainId,
+        fromBlock: BlockNumber,
+        toBlock: BlockNumber,
+        partitionSizeBlocks: number,
+        transaction: DbExecutor
+    ): Promise<PartitionRange[]>;
+
+    dropPartitionsThrough(chainId: ChainId, throughBlock: BlockNumber, transaction: DbExecutor): Promise<number>;
 }
 
 export interface WorkerCursorsRepository {

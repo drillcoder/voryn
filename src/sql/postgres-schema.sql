@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS voryn_transactions
     value             TEXT        NOT NULL,
     data              TEXT        NOT NULL,
     PRIMARY KEY (chain_id, block_number, transaction_index)
-);
+) PARTITION BY LIST (chain_id);
 
 CREATE TABLE IF NOT EXISTS voryn_events
 (
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS voryn_events
     topics            TEXT[]      NOT NULL,
     data              TEXT        NOT NULL,
     PRIMARY KEY (chain_id, block_number, transaction_index, log_index)
-);
+) PARTITION BY LIST (chain_id);
 
 -- Independent cursors per reaction worker.
 CREATE TABLE IF NOT EXISTS voryn_worker_cursors

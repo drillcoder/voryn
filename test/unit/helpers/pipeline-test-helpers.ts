@@ -138,6 +138,9 @@ export const createNoopTransactionsRepository = (): TransactionsRepository => ({
     insertMany: async () => undefined,
     deleteBlockNumberRange: async () => 0,
     deleteByBlockNumber: async () => 0,
+    listPartitionRanges: async () => [],
+    ensurePartitions: async () => [],
+    dropPartitionsThrough: async () => 0,
 });
 
 export const createNoopEventsRepository = (): EventsRepository => ({
@@ -145,6 +148,9 @@ export const createNoopEventsRepository = (): EventsRepository => ({
     insertMany: async () => undefined,
     deleteBlockNumberRange: async () => 0,
     deleteByBlockNumber: async () => 0,
+    listPartitionRanges: async () => [],
+    ensurePartitions: async () => [],
+    dropPartitionsThrough: async () => 0,
 });
 
 export const createNoopWorkerCursorsRepository = (): WorkerCursorsRepository => ({

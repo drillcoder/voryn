@@ -18,6 +18,7 @@ const options: HeadWorkerOptions = {
     },
     delayBetweenTicksMs: 1_000,
     depthBlocks: 64,
+    partitionSizeBlocks: 1_000,
     initialBlock: 10,
     dbUrl: "postgres://user:pass@localhost:5432/voryn",
     logLevel: "info",

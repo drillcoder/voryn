@@ -78,6 +78,12 @@ export interface WorkerCursor {
 export interface RetentionPurgeResult {
     deletedBlockJobs: number;
     deletedBlocks: number;
-    deletedTransactions: number;
-    deletedEvents: number;
+    droppedTransactionPartitions: number;
+    droppedEventPartitions: number;
+    alignedPurgeToBlock: BlockNumber | null;
+}
+
+export interface PartitionRange {
+    fromBlock: BlockNumber;
+    toBlockExclusive: BlockNumber;
 }

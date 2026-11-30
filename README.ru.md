@@ -110,6 +110,11 @@ await pool.end();
 
 Готовый пример: [examples/db-apply-sql.ts](./examples/db-apply-sql.ts)
 
+Нужен PostgreSQL 12 или новее. `voryn_events` и `voryn_transactions` разбиты на партиции по сетям и диапазонам блоков.
+SQL-схема создаёт только их родительские таблицы: партиции создаёт `HeadWorker` перед постановкой блоков в очередь,
+а старые партиции удаляет `RetentionWorker`. Подробнее: [устройство партиций](./docs/ru/DB_SCHEMA.md#партиции-событий-и-транзакций)
+и [выбор размера партиции](./docs/ru/OPERATIONS.md#размер-партиции).
+
 ## Быстрый старт
 
 Минимальный ingestion-контур состоит из `head`, `fetch` и `sequencer`. В продакшене их обычно запускают отдельными процессами или контейнерами.
@@ -130,6 +135,7 @@ const headOptions = {
     },
     delayBetweenTicksMs: 1_000,
     depthBlocks: 65_000,
+    partitionSizeBlocks: 1_000,
     // initialBlock: 20_000_000, // первый блок при создании курсора сети
     logLevel,
     dbUrl,
@@ -283,6 +289,9 @@ committed progress и `lastEnqueuedBlock - confirmations`. Retention не жде
 ```text
 retentionDepthBlocks > max reaction confirmations + максимальный ожидаемый processing lag + операционный запас
 ```
+
+Retention удаляет данные событий и транзакций целыми партициями, поэтому позади committed-позиции хранится от
+`retentionDepthBlocks` до `retentionDepthBlocks + partitionSizeBlocks - 1` блоков.
 
 Примеры:
 

@@ -129,6 +129,7 @@ describe("integration workers: lifecycle and wiring", () => {
             sourceConfig: { chainId: 1, source: idleSource },
             delayBetweenTicksMs: 1,
             depthBlocks: 64,
+            partitionSizeBlocks: 1000,
             overrides: {
                 chainCursorRepository,
                 blockJobsRepository,
@@ -144,6 +145,7 @@ describe("integration workers: lifecycle and wiring", () => {
             sourceConfig: { chainId: 1, source: idleSource },
             delayBetweenTicksMs: 1,
             depthBlocks: 64,
+            partitionSizeBlocks: 1000,
             overrides: {
                 chainCursorRepository,
                 blockJobsRepository,

@@ -2,6 +2,7 @@ import type { Mock } from "vitest";
 import { expect, test, vi } from "vitest";
 
 import { PostgresTransactionsRepository } from "../../../../src/repositories/postgres/transactions-repository.js";
+import { bound, createPartitionsExecutor } from "../../helpers/partitions-executor.js";
 import type { DbExecutor } from "../../../../src/interfaces/db.js";
 import { asAddress, asHash32, asHexData } from "../../../../src/utils/hex.js";
 
@@ -53,6 +54,7 @@ test("listAfterPosition maps transaction rows", async () => {
 
     const calls = query.mock.calls as unknown as Array<[string, readonly unknown[] | undefined]>;
     expect(calls[0]?.[0]).toContain("block_number <= $2");
+    expect(calls[0]?.[0]).toContain("block_number >= $3");
     expect(calls[0]?.[0]).toContain("(block_number, transaction_index) > ($3, $4)");
     expect(calls[0]?.[1]).toEqual([1, 10, 9, 0, 10]);
 });
@@ -166,4 +168,44 @@ test("deleteByBlockNumber returns zero when rowCount is null", async () => {
     const repository = new PostgresTransactionsRepository(createExecutor(query));
 
     await expect(repository.deleteByBlockNumber(1, 10)).resolves.toBe(0);
+});
+
+test("listPartitionRanges reads voryn_transactions partitions through the pool or the transaction", async () => {
+    const partitions = { voryn_transactions_c1: [{ name: "voryn_transactions_c1_b0", bound: bound(0, 1000) }] };
+    const pool = createPartitionsExecutor({ partitions });
+    const transaction = createPartitionsExecutor({ partitions });
+    const repository = new PostgresTransactionsRepository(pool.executor);
+
+    await expect(repository.listPartitionRanges(1)).resolves.toEqual([{ fromBlock: 0, toBlockExclusive: 1000 }]);
+    await expect(repository.listPartitionRanges(1, transaction.executor)).resolves.toEqual([
+        { fromBlock: 0, toBlockExclusive: 1000 },
+    ]);
+    expect(pool.sql).toHaveLength(1);
+    expect(transaction.sql).toHaveLength(1);
+});
+
+test("ensurePartitions creates voryn_transactions partitions in the transaction", async () => {
+    const pool = createPartitionsExecutor();
+    const transaction = createPartitionsExecutor();
+    const repository = new PostgresTransactionsRepository(pool.executor);
+
+    await expect(repository.ensurePartitions(1, 0, 10, 1000, transaction.executor)).resolves.toEqual([
+        { fromBlock: 0, toBlockExclusive: 1000 },
+    ]);
+    expect(pool.sql).toEqual([]);
+    expect(transaction.sql).toContain(
+        "CREATE TABLE voryn_transactions_c1_b0 (LIKE voryn_transactions_c1 INCLUDING ALL)",
+    );
+});
+
+test("dropPartitionsThrough drops voryn_transactions partitions in the transaction", async () => {
+    const pool = createPartitionsExecutor();
+    const transaction = createPartitionsExecutor({
+        partitions: { voryn_transactions_c1: [{ name: "voryn_transactions_c1_b0", bound: bound(0, 1000) }] },
+    });
+    const repository = new PostgresTransactionsRepository(pool.executor);
+
+    await expect(repository.dropPartitionsThrough(1, 999, transaction.executor)).resolves.toBe(1);
+    expect(pool.sql).toEqual([]);
+    expect(transaction.sql).toContain("DROP TABLE \"voryn_transactions_c1_b0\"");
 });

@@ -1,6 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
+import type { PartitionRange } from "../../../src/interfaces/pipeline.js";
+import { PostgresTransactionManager } from "../../../src/postgres/transaction-manager.js";
+import { PostgresEventsRepository } from "../../../src/repositories/postgres/events-repository.js";
+import { PostgresTransactionsRepository } from "../../../src/repositories/postgres/transactions-repository.js";
 
 const PIPELINE_TABLES = [
     "voryn_events",
@@ -12,10 +16,18 @@ const PIPELINE_TABLES = [
 ] as const;
 
 type PipelineTableName = (typeof PIPELINE_TABLES)[number];
+type PartitionedTableName = "voryn_events" | "voryn_transactions";
 
 export interface IsolatedDbContext {
     pool: Pool;
     truncatePipelineTables: () => Promise<void>;
+    createDataPartitions: (
+        chainId: number,
+        fromBlock: number,
+        toBlock: number,
+        partitionSizeBlocks?: number,
+    ) => Promise<PartitionRange[]>;
+    listDataPartitions: (tableName: PartitionedTableName, chainId: number) => Promise<string[]>;
     countRows: (tableName: PipelineTableName, where?: string) => Promise<number>;
     close: () => Promise<void>;
 }
@@ -66,6 +78,40 @@ export async function createIsolatedDbContext(databaseUrlRaw: string): Promise<I
                     voryn_worker_cursors
                  RESTART IDENTITY`,
             );
+            const chainTables = await pool.query<{ table_name: string }>(
+                `SELECT child.relname AS table_name
+                 FROM pg_inherits inheritance
+                 JOIN pg_class child ON child.oid = inheritance.inhrelid
+                 WHERE inheritance.inhparent IN ('voryn_events'::regclass, 'voryn_transactions'::regclass)`,
+            );
+            for (const row of chainTables.rows) {
+                await pool.query(`DROP TABLE ${quoteIdentifier(row.table_name)}`);
+            }
+        },
+        createDataPartitions: async (chainId, fromBlock, toBlock, partitionSizeBlocks = 1000) => {
+            const transactionsRepository = new PostgresTransactionsRepository(pool);
+            const eventsRepository = new PostgresEventsRepository(pool);
+            return new PostgresTransactionManager(pool).run(async (transaction) => {
+                await transactionsRepository.ensurePartitions(
+                    chainId,
+                    fromBlock,
+                    toBlock,
+                    partitionSizeBlocks,
+                    transaction,
+                );
+                return eventsRepository.ensurePartitions(chainId, fromBlock, toBlock, partitionSizeBlocks, transaction);
+            });
+        },
+        listDataPartitions: async (tableName, chainId) => {
+            const result = await pool.query<{ partition_name: string }>(
+                `SELECT child.relname AS partition_name
+                 FROM pg_inherits inheritance
+                 JOIN pg_class child ON child.oid = inheritance.inhrelid
+                 WHERE inheritance.inhparent = to_regclass($1)
+                 ORDER BY child.relname`,
+                [`${tableName}_c${String(chainId)}`],
+            );
+            return result.rows.map((row) => row.partition_name);
         },
         countRows: async (tableName, where) => {
             const whereClause = where === undefined ? "" : ` WHERE ${where}`;

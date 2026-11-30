@@ -191,6 +191,7 @@ async function createWorkerSet(
         sourceConfig: { chainId: CHAIN_ID, source },
         delayBetweenTicksMs: 5,
         depthBlocks: 64,
+        partitionSizeBlocks: 1000,
         overrides: {
             chainCursorRepository,
             blockJobsRepository,

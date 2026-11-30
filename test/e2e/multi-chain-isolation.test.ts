@@ -85,6 +85,7 @@ describe("e2e multi-chain isolation", () => {
                 sourceConfig: { chainId: CHAIN_A, source },
                 delayBetweenTicksMs: 5,
                 depthBlocks: 64,
+                partitionSizeBlocks: 1000,
                 overrides: {
                     chainCursorRepository,
                     blockJobsRepository,
@@ -134,6 +135,7 @@ describe("e2e multi-chain isolation", () => {
                 sourceConfig: { chainId: CHAIN_B, source },
                 delayBetweenTicksMs: 5,
                 depthBlocks: 64,
+                partitionSizeBlocks: 1000,
                 overrides: {
                     chainCursorRepository,
                     blockJobsRepository,

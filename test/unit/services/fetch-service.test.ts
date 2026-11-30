@@ -113,6 +113,9 @@ const createTransactionsRepository = (
     insertMany: async () => undefined,
     deleteBlockNumberRange: async () => 0,
     deleteByBlockNumber: async () => 0,
+    listPartitionRanges: async () => [],
+    ensurePartitions: async () => [],
+    dropPartitionsThrough: async () => 0,
     ...overrides,
 });
 
@@ -121,6 +124,9 @@ const createEventsRepository = (overrides?: Partial<EventsRepository>): EventsRe
     insertMany: async () => undefined,
     deleteBlockNumberRange: async () => 0,
     deleteByBlockNumber: async () => 0,
+    listPartitionRanges: async () => [],
+    ensurePartitions: async () => [],
+    dropPartitionsThrough: async () => 0,
     ...overrides,
 });
 

@@ -82,6 +82,7 @@ export { PostgresTransactionManager } from "./postgres/transaction-manager.js";
 export type {
     BlockJob,
     ChainCursor,
+    PartitionRange,
     PipelineBlock,
     PipelineEvent,
     PipelineTransaction,

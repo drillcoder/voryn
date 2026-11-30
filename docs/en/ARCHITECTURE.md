@@ -54,6 +54,12 @@ Key rule:
 
 Repository methods accept an optional `transaction?: DbExecutor`, but they do not manage `BEGIN/COMMIT/ROLLBACK` themselves.
 
+`EventsRepository` and `TransactionsRepository` also manage the partitions of their own table:
+`listPartitionRanges`, `ensurePartitions`, and `dropPartitionsThrough`. The shared SQL lives in
+`src/repositories/postgres/partitions.ts`. Methods that create or drop partitions require a transaction and wait for
+table locks for at most 5 seconds. Head and retention call them for both tables in one transaction, so both tables
+always have the same ranges.
+
 ## Transactions
 
 - Abstraction: `TransactionManager` (`src/interfaces/transaction-manager.ts`).
@@ -80,12 +86,14 @@ The block processing pipeline consists of `HeadWorker`, `FetchService`, `Sequenc
 - If `last_committed_block < floorBlock - 1`, performs a rebase:
   - reads `floorBlock` from RPC and uses its `parentHash`,
   - moves `voryn_chain_cursor` to `floorBlock - 1` in a transaction,
-  - deletes records up to that boundary from `voryn_block_jobs`, `voryn_blocks`, `voryn_transactions`, and `voryn_events`,
+  - deletes records up to that boundary from `voryn_block_jobs`, `voryn_blocks`, `voryn_transactions`, and `voryn_events` row by row; their partitions stay until retention drops them,
+  - creates missing `voryn_events` and `voryn_transactions` partitions for `[floorBlock, latest]`,
   - enqueues jobs in `[floorBlock, latest]`,
   - updates `lastEnqueuedBlock`,
   - finishes the tick.
 - In one transaction:
   - reads the cursor,
+  - creates missing `voryn_events` and `voryn_transactions` partitions of `partitionSizeBlocks` blocks for the enqueued range,
   - enqueues jobs in `[max(lastEnqueuedBlock + 1, floorBlock), latest]`,
   - updates `lastEnqueuedBlock`.
 
@@ -125,11 +133,12 @@ for reactions to catch up.
 
 - Locks the chain cursor during cleanup to coordinate with Head, reorg, and reaction history-gap updates.
 - Computes the purge boundary in a transaction as `last_committed_block - retentionDepthBlocks`.
-- Deletes data beyond the retention boundary from:
-  - `voryn_block_jobs`
-  - `voryn_blocks`
-  - `voryn_transactions`
-  - `voryn_events`
+- Aligns the boundary down to the last block of the latest `voryn_events` partition that is fully below it; without such
+  a partition the cycle deletes nothing.
+- In the same transaction, up to the aligned boundary:
+  - deletes rows from `voryn_block_jobs` and `voryn_blocks`,
+  - drops whole partitions of `voryn_transactions` and `voryn_events`.
+- Waits for partition locks for at most 5 seconds; on timeout the whole cycle is rolled back and repeated later.
 
 ## Reaction Pipeline
 

@@ -191,6 +191,7 @@ test("RPC-backed workers close their pool when database initialization fails", a
         logLevel: "error",
         delayBetweenTicksMs: 1000,
         depthBlocks: 10,
+        partitionSizeBlocks: 1000,
         sourceConfig,
         dbUrl,
     })).rejects.toBe(initializationError);
@@ -258,6 +259,7 @@ test("head worker with dbUrl returns singleton lock and disposer", async () => {
         logLevel: "error",
         delayBetweenTicksMs: 1000,
         depthBlocks: 10,
+        partitionSizeBlocks: 1000,
         sourceConfig: rpcSourceConfig(7),
         dbUrl: "postgresql://voryn:voryn@127.0.0.1:5432/voryn",
         overrides: {
@@ -426,7 +428,7 @@ const databaseFactories = [
 
 const rpcFactories = [
     { name: "head", create: (lock: LeaderLock, url?: string) => HeadWorker.create({
-        delayBetweenTicksMs: 1000, depthBlocks: 10, logLevel: "error",
+        delayBetweenTicksMs: 1000, depthBlocks: 10, partitionSizeBlocks: 1000, logLevel: "error",
         sourceConfig: rpcSourceConfig(), dbUrl: url, overrides: customDependencies(lock),
     }) },
     { name: "sequencer", create: (lock: LeaderLock, url?: string) => SequencerWorker.create({

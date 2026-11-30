@@ -30,6 +30,7 @@ describe("e2e reaction handler failure", () => {
 
     beforeEach(async () => {
         await db.truncatePipelineTables();
+        await db.createDataPartitions(CHAIN_ID, 0, 999);
     });
 
     afterAll(async () => {

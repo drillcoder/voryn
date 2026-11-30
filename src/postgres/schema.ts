@@ -19,6 +19,11 @@ interface ExpectedIndex {
     columns: readonly string[];
 }
 
+interface ExpectedPartitioning {
+    strategy: string;
+    columns: readonly string[];
+}
+
 interface SchemaTableRow {
     table_name: string;
 }
@@ -40,6 +45,12 @@ interface SchemaKeyRow {
 interface SchemaIndexRow {
     table_name: string;
     index_name: string;
+    column_names: string;
+}
+
+interface SchemaPartitioningRow {
+    table_name: string;
+    partition_strategy: string;
     column_names: string;
 }
 
@@ -170,6 +181,13 @@ const EXPECTED_INDEXES = {
     },
 } as const satisfies Record<string, ExpectedIndex>;
 
+const LIST_BY_CHAIN_ID: ExpectedPartitioning = { strategy: "l", columns: ["chain_id"] };
+
+const EXPECTED_PARTITIONING = {
+    voryn_transactions: LIST_BY_CHAIN_ID,
+    voryn_events: LIST_BY_CHAIN_ID,
+} as const satisfies Partial<Record<keyof typeof EXPECTED_SCHEMA, ExpectedPartitioning>>;
+
 const REQUIRED_SCHEMA_TABLES = Object.keys(EXPECTED_SCHEMA);
 
 export interface ApplySqlFileToPostgresDbConfig {
@@ -268,12 +286,32 @@ export async function validatePostgresSchema(config: ValidatePostgresSchemaConfi
              GROUP BY table_class.relname, index_class.relname`,
             [Object.keys(EXPECTED_INDEXES)],
         );
+        const partitioningResult = await config.pool.query<SchemaPartitioningRow>(
+             `SELECT
+                 table_class.relname AS table_name,
+                 partitioned_table.partstrat::TEXT AS partition_strategy,
+                 STRING_AGG(attribute.attname, ',' ORDER BY key_column.ordinality) AS column_names
+             FROM pg_partitioned_table partitioned_table
+             JOIN pg_class table_class ON table_class.oid = partitioned_table.partrelid
+             JOIN pg_namespace table_namespace ON table_namespace.oid = table_class.relnamespace
+             JOIN LATERAL UNNEST(partitioned_table.partattrs)
+                 WITH ORDINALITY AS key_column(attribute_number, ordinality)
+                 ON TRUE
+             JOIN pg_attribute attribute
+                 ON attribute.attrelid = table_class.oid
+                AND attribute.attnum = key_column.attribute_number
+             WHERE table_namespace.nspname = 'public'
+               AND table_class.relname = ANY($1::text[])
+             GROUP BY table_class.relname, partitioned_table.partstrat`,
+            [Object.keys(EXPECTED_PARTITIONING)],
+        );
 
         const errors = collectSchemaValidationErrors(
             tableResult.rows,
             columnResult.rows,
             primaryKeyResult.rows,
             indexResult.rows,
+            partitioningResult.rows,
         );
 
         if (errors.length > 0) {
@@ -295,12 +333,22 @@ function collectSchemaValidationErrors(
     columnRows: readonly SchemaColumnRow[],
     primaryKeyRows: readonly SchemaKeyRow[],
     indexRows: readonly SchemaIndexRow[],
+    partitioningRows: readonly SchemaPartitioningRow[],
 ): string[] {
     const errors: string[] = [];
     const existingTables = new Set(tableRows.map((row) => row.table_name));
     const columnsByTable = groupColumnsByTable(columnRows);
     const primaryKeysByTable = new Map(
         primaryKeyRows.map((row) => [row.table_name, parseColumnNames(row.column_names)]),
+    );
+    const partitioningByTable = new Map(
+        partitioningRows.map((row) => [
+            row.table_name,
+            {
+                strategy: row.partition_strategy,
+                columns: parseColumnNames(row.column_names),
+            },
+        ]),
     );
     const indexesByName = new Map(
         indexRows.map((row) => [
@@ -321,6 +369,12 @@ function collectSchemaValidationErrors(
         const existingColumns = columnsByTable.get(tableName) ?? new Map<string, SchemaColumnRow>();
         errors.push(...validateColumns(tableName, expectedTable.columns, existingColumns));
         errors.push(...validatePrimaryKey(tableName, expectedTable.primaryKey, primaryKeysByTable.get(tableName)));
+    }
+
+    for (const [tableName, expectedPartitioning] of Object.entries(EXPECTED_PARTITIONING)) {
+        if (existingTables.has(tableName)) {
+            errors.push(...validatePartitioning(tableName, expectedPartitioning, partitioningByTable.get(tableName)));
+        }
     }
 
     for (const [indexName, expectedIndex] of Object.entries(EXPECTED_INDEXES)) {
@@ -396,6 +450,21 @@ function validatePrimaryKey(
             `primary key ${tableName} mismatch: `
             + `expected ${formatColumnList(expectedColumns)}, got ${formatColumnList(actualColumns)}`,
         ];
+    }
+
+    return [];
+}
+
+function validatePartitioning(
+    tableName: string,
+    expectedPartitioning: ExpectedPartitioning,
+    actualPartitioning: ExpectedPartitioning | undefined,
+): string[] {
+    if (
+        actualPartitioning?.strategy !== expectedPartitioning.strategy
+        || !areColumnListsEqual(actualPartitioning.columns, expectedPartitioning.columns)
+    ) {
+        return [`table ${tableName} must be partitioned by LIST ${formatColumnList(expectedPartitioning.columns)}`];
     }
 
     return [];

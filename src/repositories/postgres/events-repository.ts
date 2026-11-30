@@ -1,7 +1,8 @@
 import { asAddress, asHash32, asHexData } from "../../utils/hex.js";
 import { parsePgInt } from "../../postgres/pg-parsers.js";
+import { dropTablePartitionsThrough, ensureTablePartitions, listTablePartitionRanges } from "./partitions.js";
 import type { EventsRepository } from "../../interfaces/repositories.js";
-import type { PipelineEvent } from "../../interfaces/pipeline.js";
+import type { PartitionRange, PipelineEvent } from "../../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../../types/chain.js";
 import type { DbExecutor } from "../../interfaces/db.js";
 
@@ -54,6 +55,7 @@ export class PostgresEventsRepository implements EventsRepository {
              FROM voryn_events
              WHERE chain_id = $1
                AND block_number <= $2
+               AND block_number >= $3
                AND (block_number, transaction_index, log_index) > ($3, $4, $5)
              ORDER BY block_number, transaction_index, log_index
              LIMIT $6`,
@@ -129,6 +131,27 @@ export class PostgresEventsRepository implements EventsRepository {
         return deleted.rowCount ?? 0;
     }
 
+    async listPartitionRanges(chainId: ChainId, transaction?: DbExecutor): Promise<PartitionRange[]> {
+        return listTablePartitionRanges(transaction ?? this.pool, "voryn_events", chainId);
+    }
+
+    async ensurePartitions(
+        chainId: ChainId,
+        fromBlock: BlockNumber,
+        toBlock: BlockNumber,
+        partitionSizeBlocks: number,
+        transaction: DbExecutor,
+    ): Promise<PartitionRange[]> {
+        return ensureTablePartitions(transaction, "voryn_events", chainId, fromBlock, toBlock, partitionSizeBlocks);
+    }
+
+    async dropPartitionsThrough(
+        chainId: ChainId,
+        throughBlock: BlockNumber,
+        transaction: DbExecutor,
+    ): Promise<number> {
+        return dropTablePartitionsThrough(transaction, "voryn_events", chainId, throughBlock);
+    }
 }
 
 function mapEvent(row: EventRow): PipelineEvent {

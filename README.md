@@ -110,6 +110,11 @@ await pool.end();
 
 Full example: [examples/db-apply-sql.ts](./examples/db-apply-sql.ts)
 
+PostgreSQL 12 or newer is required. `voryn_events` and `voryn_transactions` are partitioned by chain and by block
+ranges. The SQL schema creates only their parent tables: `HeadWorker` creates partitions before it enqueues blocks,
+and `RetentionWorker` drops old partitions. See [the partition layout](./docs/en/DB_SCHEMA.md#event-and-transaction-partitions)
+and [how to choose a partition size](./docs/en/OPERATIONS.md#partition-size).
+
 ## Quick start
 
 The minimal ingestion pipeline consists of `head`, `fetch`, and `sequencer`. In production, they are usually started as separate processes or containers.
@@ -130,6 +135,7 @@ const headOptions = {
     },
     delayBetweenTicksMs: 1_000,
     depthBlocks: 65_000,
+    partitionSizeBlocks: 1_000,
     // initialBlock: 20_000_000, // first block on a new chain cursor
     logLevel,
     dbUrl,
@@ -279,6 +285,9 @@ progress and `lastEnqueuedBlock - confirmations`. Retention does not wait for re
 ```text
 retentionDepthBlocks > max reaction confirmations + maximum expected processing lag + operational reserve
 ```
+
+Retention drops event and transaction data by whole partitions, so it keeps from `retentionDepthBlocks` to
+`retentionDepthBlocks + partitionSizeBlocks - 1` blocks behind committed progress.
 
 Examples:
 

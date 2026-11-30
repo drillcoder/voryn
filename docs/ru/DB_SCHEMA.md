@@ -2,6 +2,8 @@
 
 Документ описывает поля из файла [postgres-schema.sql](../../src/sql/postgres-schema.sql).
 
+Нужен PostgreSQL 12 или новее с декларативным партиционированием. Voryn проверяется на PostgreSQL 16.
+
 ## `voryn_chain_cursor`
 
 Текущее состояние прогресса индексации по каждой сети.
@@ -61,6 +63,8 @@
 Ключи и индексы:
 - PK: (`chain_id`, `block_number`, `transaction_index`)
 
+Таблица партиционирована, см. [Партиции событий и транзакций](#партиции-событий-и-транзакций).
+
 ## `voryn_events`
 
 Сохраненные события (логи).
@@ -76,6 +80,28 @@
 
 Ключи и индексы:
 - PK: (`chain_id`, `block_number`, `transaction_index`, `log_index`)
+
+Таблица партиционирована, см. [Партиции событий и транзакций](#партиции-событий-и-транзакций).
+
+## Партиции событий и транзакций
+
+`voryn_transactions` и `voryn_events` устроены в два уровня:
+
+```text
+voryn_events                      PARTITION BY LIST (chain_id)
+└─ voryn_events_c1                PARTITION BY RANGE (block_number), сеть 1
+   ├─ voryn_events_c1_b21000000   блоки [21000000, 21001000)
+   └─ voryn_events_c1_b21001000   блоки [21001000, 21002000)
+```
+
+`voryn_transactions` устроена так же: `voryn_transactions_c<chainId>` и `voryn_transactions_c<chainId>_b<fromBlock>`.
+
+- SQL-схема создаёт только родительские таблицы `voryn_events` и `voryn_transactions`, без партиций.
+- Таблицы сетей и партиции диапазонов создаёт `HeadWorker` перед постановкой блоков в очередь. Размер новой партиции задаёт опция `partitionSizeBlocks`.
+- `RetentionWorker` удаляет старые данные событий и транзакций целыми партициями (`DROP TABLE`).
+- У обеих таблиц одной сети всегда одинаковые диапазоны партиций.
+- Партиции по умолчанию нет. Вставка события или транзакции в блок без партиции завершается ошибкой БД.
+- `validatePostgresSchema` требует, чтобы обе таблицы были партиционированы по `LIST (chain_id)`. Обычные таблицы с теми же столбцами проверку не проходят.
 
 ## `voryn_worker_cursors`
 

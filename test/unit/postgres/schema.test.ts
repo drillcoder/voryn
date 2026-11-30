@@ -34,6 +34,7 @@ interface SchemaFixture {
     columns: SchemaColumnFixture[];
     primaryKeys: Array<{ tableName: string; columnNames: string[] }>;
     indexes: Array<{ tableName: string; indexName: string; columnNames: string[] }>;
+    partitionedTables: Array<{ tableName: string; strategy: string; columnNames: string[] }>;
 }
 
 const createLogger = (): MockLogger => ({
@@ -116,6 +117,10 @@ const createValidSchemaFixture = (): SchemaFixture => ({
             columnNames: ["chain_id", "status", "next_retry_at", "block_number"],
         },
     ],
+    partitionedTables: [
+        { tableName: "voryn_transactions", strategy: "l", columnNames: ["chain_id"] },
+        { tableName: "voryn_events", strategy: "l", columnNames: ["chain_id"] },
+    ],
 });
 
 function column(
@@ -168,6 +173,14 @@ function createSchemaPool(fixture: SchemaFixture): MockPool {
                     column_names: index.columnNames.join(","),
                 })),
                 rowCount: fixture.indexes.length,
+            })
+            .mockResolvedValueOnce({
+                rows: fixture.partitionedTables.map((partitionedTable) => ({
+                    table_name: partitionedTable.tableName,
+                    partition_strategy: partitionedTable.strategy,
+                    column_names: partitionedTable.columnNames.join(","),
+                })),
+                rowCount: fixture.partitionedTables.length,
             }),
     };
 }
@@ -273,7 +286,7 @@ test("validatePostgresSchema passes when required schema matches", async () => {
         validatePostgresSchema({ pool: pool as never, logger }),
     ).resolves.toBeUndefined();
 
-    expect(pool.query).toHaveBeenCalledTimes(4);
+    expect(pool.query).toHaveBeenCalledTimes(5);
     expect(logger.info).toHaveBeenCalledWith("db_schema_validation_started");
     const completedCall = logger.info.mock.calls.find((call) => call[0] === "db_schema_validation_completed");
     expect(completedCall).toBeDefined();
@@ -408,6 +421,41 @@ test("validatePostgresSchema throws when required index columns do not match", a
         + "expected voryn_block_jobs(chain_id, status, next_retry_at, block_number), "
         + "got voryn_block_jobs(chain_id, status, block_number)",
     );
+});
+
+test("validatePostgresSchema throws when events table is not partitioned", async () => {
+    const fixture = createValidSchemaFixture();
+    fixture.partitionedTables = fixture.partitionedTables.filter(
+        (partitionedTable) => partitionedTable.tableName !== "voryn_events",
+    );
+    const pool = createSchemaPool(fixture);
+    const logger = createLogger();
+
+    await expect(
+        validatePostgresSchema({ pool: pool as never, logger }),
+    ).rejects.toThrow("postgres schema is invalid: table voryn_events must be partitioned by LIST (chain_id)");
+});
+
+test("validatePostgresSchema throws when transactions table uses another partition strategy", async () => {
+    const fixture = createValidSchemaFixture();
+    fixture.partitionedTables[0] = { tableName: "voryn_transactions", strategy: "r", columnNames: ["chain_id"] };
+    const pool = createSchemaPool(fixture);
+    const logger = createLogger();
+
+    await expect(
+        validatePostgresSchema({ pool: pool as never, logger }),
+    ).rejects.toThrow("postgres schema is invalid: table voryn_transactions must be partitioned by LIST (chain_id)");
+});
+
+test("validatePostgresSchema throws when events table uses another partition key", async () => {
+    const fixture = createValidSchemaFixture();
+    fixture.partitionedTables[1] = { tableName: "voryn_events", strategy: "l", columnNames: ["block_number"] };
+    const pool = createSchemaPool(fixture);
+    const logger = createLogger();
+
+    await expect(
+        validatePostgresSchema({ pool: pool as never, logger }),
+    ).rejects.toThrow("postgres schema is invalid: table voryn_events must be partitioned by LIST (chain_id)");
 });
 
 test("validatePostgresSchema aggregates validation errors", async () => {

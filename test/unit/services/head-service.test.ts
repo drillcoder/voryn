@@ -7,6 +7,7 @@ import type {
     EventsRepository,
     TransactionsRepository,
 } from "../../../src/interfaces/repositories.js";
+import type { PartitionRange } from "../../../src/interfaces/pipeline.js";
 import type { BlockSource } from "../../../src/interfaces/block-source.js";
 import type { DbExecutor } from "../../../src/interfaces/db.js";
 import type { Logger } from "../../../src/interfaces/logger.js";
@@ -24,6 +25,7 @@ const config: HeadServiceConfig = {
     chainId: 1,
     delayBetweenTicksMs: 1000,
     depthBlocks: 5,
+    partitionSizeBlocks: 1000,
 };
 
 const createPassThroughManager = (): { manager: TransactionManager; transaction: DbExecutor } => {
@@ -74,7 +76,31 @@ const createBlocksRepository = (calls?: unknown[], oldestBlock: number | null = 
     deleteByBlockNumber: async () => 0,
 });
 
-const createTransactionsRepository = (calls?: unknown[]): TransactionsRepository => ({
+interface PartitionStubOptions {
+    createdRanges?: PartitionRange[];
+    ensureError?: Error;
+}
+
+const createPartitionMethods = (
+    callName: string,
+    calls: unknown[] | undefined,
+    options: PartitionStubOptions,
+): Pick<EventsRepository, "listPartitionRanges" | "ensurePartitions" | "dropPartitionsThrough"> => ({
+    listPartitionRanges: async () => [],
+    ensurePartitions: async (_chainId, fromBlock, toBlock, partitionSizeBlocks, tx) => {
+        calls?.push([callName, fromBlock, toBlock, partitionSizeBlocks, tx]);
+        if (options.ensureError !== undefined) {
+            throw options.ensureError;
+        }
+        return options.createdRanges ?? [];
+    },
+    dropPartitionsThrough: async () => 0,
+});
+
+const createTransactionsRepository = (
+    calls?: unknown[],
+    options: PartitionStubOptions = {},
+): TransactionsRepository => ({
     listAfterPosition: async () => [],
     insertMany: async () => undefined,
     deleteBlockNumberRange: async (_chainId, fromBlock, toBlock, tx) => {
@@ -82,9 +108,10 @@ const createTransactionsRepository = (calls?: unknown[]): TransactionsRepository
         return 0;
     },
     deleteByBlockNumber: async () => 0,
+    ...createPartitionMethods("ensureTransactionPartitions", calls, options),
 });
 
-const createEventsRepository = (calls?: unknown[]): EventsRepository => ({
+const createEventsRepository = (calls?: unknown[], options: PartitionStubOptions = {}): EventsRepository => ({
     listAfterPosition: async () => [],
     insertMany: async () => undefined,
     deleteBlockNumberRange: async (_chainId, fromBlock, toBlock, tx) => {
@@ -92,6 +119,7 @@ const createEventsRepository = (calls?: unknown[]): EventsRepository => ({
         return 0;
     },
     deleteByBlockNumber: async () => 0,
+    ...createPartitionMethods("ensureEventPartitions", calls, options),
 });
 
 const createBlockJobsRepository = (overrides?: Partial<BlockJobsRepository>): BlockJobsRepository => ({
@@ -274,23 +302,131 @@ test("head service enqueues and updates cursor in transaction", async () => {
         },
     });
 
+    const logger = createLogger();
     const worker = new HeadService(
         config,
         source,
         chainCursorRepository,
         blockJobsRepository,
         createBlocksRepository(),
-        createTransactionsRepository(),
-        createEventsRepository(),
+        createTransactionsRepository(calls),
+        createEventsRepository(calls, { createdRanges: [{ fromBlock: 0, toBlockExclusive: 1000 }] }),
         manager,
+        logger,
     );
 
     await worker.execute();
 
     expect(calls).toEqual([
+        ["ensureTransactionPartitions", 11, 15, 1000, transaction],
+        ["ensureEventPartitions", 11, 15, 1000, transaction],
         ["enqueueRange", 11, 15, transaction],
         ["setLastEnqueued", 15, transaction],
     ]);
+    expect(logger.entries).toContainEqual({
+        level: "info",
+        message: "head_partitions_created",
+        meta: {
+            chainId: 1,
+            fromBlock: 11,
+            toBlock: 15,
+            partitionSizeBlocks: 1000,
+            partitions: [{ fromBlock: 0, toBlockExclusive: 1000 }],
+        },
+    });
+});
+
+test.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+    "head service rejects partitionSizeBlocks %p",
+    (partitionSizeBlocks) => {
+        expect(() => new HeadService(
+            { ...config, partitionSizeBlocks },
+            {
+                getLatestBlockNumber: async () => 0,
+                getLatestBlock: async () => { throw new Error("not used"); },
+                getBlock: async () => { throw new Error("not used"); },
+                getBlockData: async () => { throw new Error("not used"); },
+            },
+            createNoopChainCursorRepository(),
+            createBlockJobsRepository(),
+            createBlocksRepository(),
+            createTransactionsRepository(),
+            createEventsRepository(),
+            transactionManager,
+        )).toThrow("Head partitionSizeBlocks must be a positive safe integer");
+    },
+);
+
+test("head service does not enqueue jobs when partitions cannot be created", async () => {
+    const calls: unknown[] = [];
+    const { manager, transaction } = createPassThroughManager();
+    const cursor = {
+        chainId: 1,
+        lastEnqueuedBlock: 10,
+        lastCommittedBlock: 10,
+        lastCommittedHash: HASH_A,
+        reorgVersion: 0,
+        updatedAt: new Date(),
+    };
+    const worker = new HeadService(
+        config,
+        {
+            getLatestBlockNumber: async () => 15,
+            getLatestBlock: async () => { throw new Error("not used"); },
+            getBlock: async () => { throw new Error("not used"); },
+            getBlockData: async () => { throw new Error("not used"); },
+        },
+        {
+            ...createNoopChainCursorRepository(),
+            get: async () => cursor,
+            getForUpdate: async () => cursor,
+            setLastEnqueued: async (_chainId, block) => { calls.push(["setLastEnqueued", block]); },
+        },
+        createBlockJobsRepository({
+            enqueueRange: async (_chainId, from, to) => { calls.push(["enqueueRange", from, to]); },
+        }),
+        createBlocksRepository(),
+        createTransactionsRepository(calls, { ensureError: new Error("lock timeout") }),
+        createEventsRepository(calls),
+        manager,
+    );
+
+    await expect(worker.execute()).rejects.toThrow("lock timeout");
+    expect(calls).toEqual([["ensureTransactionPartitions", 11, 15, 1000, transaction]]);
+});
+
+test("head service does not cover partitions when there are no new blocks", async () => {
+    const calls: unknown[] = [];
+    const cursor = {
+        chainId: 1,
+        lastEnqueuedBlock: 15,
+        lastCommittedBlock: 15,
+        lastCommittedHash: HASH_A,
+        reorgVersion: 0,
+        updatedAt: new Date(),
+    };
+    const worker = new HeadService(
+        config,
+        {
+            getLatestBlockNumber: async () => 15,
+            getLatestBlock: async () => { throw new Error("not used"); },
+            getBlock: async () => { throw new Error("not used"); },
+            getBlockData: async () => { throw new Error("not used"); },
+        },
+        {
+            ...createNoopChainCursorRepository(),
+            get: async () => cursor,
+            getForUpdate: async () => cursor,
+        },
+        createBlockJobsRepository(),
+        createBlocksRepository(),
+        createTransactionsRepository(calls),
+        createEventsRepository(calls),
+        transactionManager,
+    );
+
+    await worker.execute();
+    expect(calls).toEqual([]);
 });
 
 test("head service starts enqueue range from zero when depth exceeds latest block", async () => {
@@ -616,6 +752,8 @@ test("head service rebases and enqueues new jobs when committed block is below f
         ["deleteTransactionsRange", 100, 115, transaction],
         ["deleteBlocksRange", 100, 115, transaction],
         ["deleteJobsRange", 100, 115, transaction],
+        ["ensureTransactionPartitions", 116, 120, 1000, transaction],
+        ["ensureEventPartitions", 116, 120, 1000, transaction],
         ["enqueueRange", 116, 120, transaction],
         ["setLastEnqueued", 120, transaction],
     ]);
@@ -695,6 +833,8 @@ test.each([null, 116])(
 
         expect(calls).toEqual([
             ["setPositions", 115, HASH_C, 115, transaction],
+            ["ensureTransactionPartitions", 116, 120, 1000, transaction],
+            ["ensureEventPartitions", 116, 120, 1000, transaction],
             ["enqueueRange", 116, 120, transaction],
             ["setLastEnqueued", 120, transaction],
         ]);
@@ -779,6 +919,8 @@ test("head service enqueues without rebase when cursor catches up before transac
     expect(getCalls).toBe(1);
     expect(getForUpdateCalls).toBe(1);
     expect(calls).toEqual([
+        ["ensureTransactionPartitions", 116, 120, 1000, transaction],
+        ["ensureEventPartitions", 116, 120, 1000, transaction],
         ["enqueueRange", 116, 120, transaction],
         ["setLastEnqueued", 120, transaction],
     ]);

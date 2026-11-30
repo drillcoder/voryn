@@ -70,6 +70,7 @@ describe("e2e retention boundary", () => {
             sourceConfig: { chainId: CHAIN_ID, source },
             delayBetweenTicksMs: 5,
             depthBlocks: 64,
+            partitionSizeBlocks: 2,
             overrides: {
                 chainCursorRepository,
                 blockJobsRepository,
@@ -155,6 +156,7 @@ describe("e2e retention boundary", () => {
             await expect(db.countRows("voryn_blocks", "block_number >= 12")).resolves.toBe(2);
             await expect(db.countRows("voryn_transactions", "block_number >= 12")).resolves.toBe(3);
             await expect(db.countRows("voryn_events", "block_number >= 12")).resolves.toBe(3);
+            await expect(db.listDataPartitions("voryn_events", CHAIN_ID)).resolves.toEqual(["voryn_events_c1_b12"]);
         } finally {
             await stopWorkers([headWorker, fetchWorker, sequencerWorker, retentionWorker]);
         }

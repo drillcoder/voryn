@@ -54,6 +54,11 @@ Voryn — каркас индексатора для EVM-сетей.
 
 Методы репозиториев принимают необязательный `transaction?: DbExecutor`, но сами не управляют `BEGIN/COMMIT/ROLLBACK`.
 
+`EventsRepository` и `TransactionsRepository` также управляют партициями своей таблицы: `listPartitionRanges`,
+`ensurePartitions` и `dropPartitionsThrough`. Общий SQL находится в `src/repositories/postgres/partitions.ts`. Методы,
+которые создают или удаляют партиции, требуют транзакцию и ждут блокировки таблиц не дольше 5 секунд. Head и retention
+вызывают их для обеих таблиц в одной транзакции, поэтому у обеих таблиц всегда одинаковые диапазоны.
+
 ## Транзакции
 
 - Абстракция: `TransactionManager` (`src/interfaces/transaction-manager.ts`).
@@ -80,12 +85,14 @@ Voryn — каркас индексатора для EVM-сетей.
 - Если `last_committed_block < floorBlock - 1`, выполняет rebase:
   - читает `floorBlock` из RPC и берет `parentHash`,
   - в транзакции сдвигает `voryn_chain_cursor` на `floorBlock - 1`,
-  - удаляет записи до этой границы из `voryn_block_jobs`, `voryn_blocks`, `voryn_transactions` и `voryn_events`,
+  - построчно удаляет записи до этой границы из `voryn_block_jobs`, `voryn_blocks`, `voryn_transactions` и `voryn_events`; их партиции остаются, пока их не удалит retention,
+  - создаёт недостающие партиции `voryn_events` и `voryn_transactions` для `[floorBlock, latest]`,
   - добавляет jobs в диапазоне `[floorBlock, latest]`,
   - обновляет `lastEnqueuedBlock`,
   - завершает тик.
 - В одной транзакции:
   - читает cursor,
+  - создаёт недостающие партиции `voryn_events` и `voryn_transactions` по `partitionSizeBlocks` блоков для добавляемого диапазона,
   - добавляет jobs в диапазоне `[max(lastEnqueuedBlock + 1, floorBlock), latest]`,
   - обновляет `lastEnqueuedBlock`.
 
@@ -124,11 +131,12 @@ Voryn — каркас индексатора для EVM-сетей.
 
 - На время очистки блокирует курсор цепи, согласуя удаление с Head, reorg и учётом пропуска истории в реакторах.
 - В транзакции считает границу purge по `last_committed_block - retentionDepthBlocks`.
-- Удаляет данные за границей retention из:
-  - `voryn_block_jobs`
-  - `voryn_blocks`
-  - `voryn_transactions`
-  - `voryn_events`
+- Выравнивает границу вниз до последнего блока самой поздней партиции `voryn_events`, которая целиком ниже неё; если
+  такой партиции нет, цикл ничего не удаляет.
+- В той же транзакции до выровненной границы:
+  - удаляет строки из `voryn_block_jobs` и `voryn_blocks`,
+  - удаляет целые партиции `voryn_transactions` и `voryn_events`.
+- Ждёт блокировки партиций не дольше 5 секунд; при таймауте весь цикл откатывается и повторяется позже.
 
 ## Reaction-контур
 

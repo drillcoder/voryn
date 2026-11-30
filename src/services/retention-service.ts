@@ -2,20 +2,28 @@ import type { Logger } from "../interfaces/logger.js";
 import { noopLogger } from "../interfaces/logger.js";
 import type {
     BlockJobsRepository,
-    ChainCursorRepository,
     BlocksRepository,
+    ChainCursorRepository,
     EventsRepository,
     TransactionsRepository,
 } from "../interfaces/repositories.js";
 import type { TransactionManager } from "../interfaces/transaction-manager.js";
-import type { RetentionPurgeResult } from "../interfaces/pipeline.js";
-import type { ChainId } from "../types/chain.js";
+import type { PartitionRange, RetentionPurgeResult } from "../interfaces/pipeline.js";
+import type { BlockNumber, ChainId } from "../types/chain.js";
 
 export interface RetentionServiceConfig {
     chainId: ChainId;
     delayBetweenTicksMs: number;
     retentionDepthBlocks: number;
 }
+
+const EMPTY_PURGE_RESULT: RetentionPurgeResult = {
+    deletedBlockJobs: 0,
+    deletedBlocks: 0,
+    droppedTransactionPartitions: 0,
+    droppedEventPartitions: 0,
+    alignedPurgeToBlock: null,
+};
 
 export class RetentionService {
     constructor(
@@ -41,12 +49,7 @@ export class RetentionService {
                     chainId,
                     depthBlocks,
                 });
-                return {
-                    deletedBlockJobs: 0,
-                    deletedBlocks: 0,
-                    deletedTransactions: 0,
-                    deletedEvents: 0,
-                };
+                return EMPTY_PURGE_RESULT;
             }
 
             const purgeToBlock = cursor.lastCommittedBlock - depthBlocks;
@@ -66,12 +69,7 @@ export class RetentionService {
                     lastCommittedBlock: cursor.lastCommittedBlock,
                     purgeToBlock,
                 });
-                return {
-                    deletedBlockJobs: 0,
-                    deletedBlocks: 0,
-                    deletedTransactions: 0,
-                    deletedEvents: 0,
-                };
+                return EMPTY_PURGE_RESULT;
             }
 
             const oldestBlock = await this.blocksRepository.getOldestBlockNumber(chainId, transaction);
@@ -82,12 +80,7 @@ export class RetentionService {
                     lastCommittedBlock: cursor.lastCommittedBlock,
                     purgeToBlock,
                 });
-                return {
-                    deletedBlockJobs: 0,
-                    deletedBlocks: 0,
-                    deletedTransactions: 0,
-                    deletedEvents: 0,
-                };
+                return EMPTY_PURGE_RESULT;
             }
 
             if (oldestBlock > purgeToBlock) {
@@ -98,78 +91,86 @@ export class RetentionService {
                     oldestBlock,
                     purgeToBlock,
                 });
-                return {
-                    deletedBlockJobs: 0,
-                    deletedBlocks: 0,
-                    deletedTransactions: 0,
-                    deletedEvents: 0,
-                };
+                return EMPTY_PURGE_RESULT;
             }
 
-            this.logger.debug("retention_purge_stage_started", {
-                chainId,
-                depthBlocks,
-                stage: "voryn_block_jobs",
-                fromBlock: oldestBlock,
-                toBlock: purgeToBlock,
-            });
+            const partitionRanges = await this.eventsRepository.listPartitionRanges(chainId, transaction);
+            const alignedPurgeToBlock = findAlignedPurgeToBlock(partitionRanges, purgeToBlock);
+            if (alignedPurgeToBlock === null) {
+                this.logger.debug("retention_purge_skipped_no_complete_partition", {
+                    chainId,
+                    depthBlocks,
+                    lastCommittedBlock: cursor.lastCommittedBlock,
+                    oldestBlock,
+                    purgeToBlock,
+                });
+                return EMPTY_PURGE_RESULT;
+            }
+
+            this.logStage("voryn_block_jobs", oldestBlock, alignedPurgeToBlock);
             const deletedBlockJobs = await this.blockJobsRepository.deleteBlockNumberRange(
                 chainId,
                 oldestBlock,
-                purgeToBlock,
+                alignedPurgeToBlock,
                 transaction,
             );
 
-            this.logger.debug("retention_purge_stage_started", {
-                chainId,
-                depthBlocks,
-                stage: "voryn_blocks",
-                fromBlock: oldestBlock,
-                toBlock: purgeToBlock,
-            });
+            this.logStage("voryn_blocks", oldestBlock, alignedPurgeToBlock);
             const deletedBlocks = await this.blocksRepository.deleteBlockNumberRange(
                 chainId,
                 oldestBlock,
-                purgeToBlock,
+                alignedPurgeToBlock,
                 transaction,
             );
 
-            this.logger.debug("retention_purge_stage_started", {
+            this.logStage("voryn_transactions", oldestBlock, alignedPurgeToBlock);
+            const droppedTransactionPartitions = await this.transactionsRepository.dropPartitionsThrough(
                 chainId,
-                depthBlocks,
-                stage: "voryn_transactions",
-                fromBlock: oldestBlock,
-                toBlock: purgeToBlock,
-            });
-            const deletedTransactions = await this.transactionsRepository.deleteBlockNumberRange(
-                chainId,
-                oldestBlock,
-                purgeToBlock,
+                alignedPurgeToBlock,
                 transaction,
             );
 
-            this.logger.debug("retention_purge_stage_started", {
+            this.logStage("voryn_events", oldestBlock, alignedPurgeToBlock);
+            const droppedEventPartitions = await this.eventsRepository.dropPartitionsThrough(
                 chainId,
-                depthBlocks,
-                stage: "voryn_events",
-                fromBlock: oldestBlock,
-                toBlock: purgeToBlock,
-            });
-            const deletedEvents = await this.eventsRepository.deleteBlockNumberRange(
-                chainId,
-                oldestBlock,
-                purgeToBlock,
+                alignedPurgeToBlock,
                 transaction,
             );
 
             return {
                 deletedBlockJobs,
                 deletedBlocks,
-                deletedTransactions,
-                deletedEvents,
+                droppedTransactionPartitions,
+                droppedEventPartitions,
+                alignedPurgeToBlock,
             };
         });
 
         this.logger.info("retention_purged", { chainId, depthBlocks, ...result });
     }
+
+    private logStage(stage: string, fromBlock: BlockNumber, toBlock: BlockNumber): void {
+        this.logger.debug("retention_purge_stage_started", {
+            chainId: this.config.chainId,
+            depthBlocks: this.config.retentionDepthBlocks,
+            stage,
+            fromBlock,
+            toBlock,
+        });
+    }
+}
+
+function findAlignedPurgeToBlock(
+    partitionRanges: readonly PartitionRange[],
+    purgeToBlock: BlockNumber,
+): BlockNumber | null {
+    let alignedPurgeToBlock: BlockNumber | null = null;
+    for (const range of partitionRanges) {
+        const lastBlock = range.toBlockExclusive - 1;
+        if (lastBlock <= purgeToBlock && (alignedPurgeToBlock === null || lastBlock > alignedPurgeToBlock)) {
+            alignedPurgeToBlock = lastBlock;
+        }
+    }
+
+    return alignedPurgeToBlock;
 }

@@ -38,6 +38,7 @@ describe("integration services: head/fetch/sequencer", () => {
 
     beforeEach(async () => {
         await db.truncatePipelineTables();
+        await db.createDataPartitions(CHAIN_ID, 0, 999);
     });
 
     afterAll(async () => {
@@ -52,7 +53,7 @@ describe("integration services: head/fetch/sequencer", () => {
         const secondBlock = buildFetchedBlock(19, firstBlock.block.hash);
         const latestBlock = buildFetchedBlock(20, secondBlock.block.hash);
         const service = new HeadService(
-            { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 5, initialBlock: 18 },
+            { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 5, partitionSizeBlocks: 1000, initialBlock: 18 },
             createMapBlockSource(20, [firstBlock, secondBlock, latestBlock]),
             chainCursorRepository,
             blockJobsRepository,
@@ -105,6 +106,7 @@ describe("integration services: head/fetch/sequencer", () => {
                 chainId: CHAIN_ID,
                 delayBetweenTicksMs: 1,
                 depthBlocks: 64,
+                partitionSizeBlocks: 1000,
             },
             source,
             chainCursorRepository,
@@ -163,6 +165,105 @@ describe("integration services: head/fetch/sequencer", () => {
         await expect(db.countRows("voryn_blocks")).resolves.toBe(3);
         await expect(db.countRows("voryn_transactions")).resolves.toBe(3);
         await expect(db.countRows("voryn_events")).resolves.toBe(3);
+    });
+
+    test("head rebase deletes old rows but keeps their partitions", async () => {
+        await db.truncatePipelineTables();
+        await db.createDataPartitions(CHAIN_ID, 85, 99, 5);
+        const chainCursorRepository = new PostgresChainCursorRepository(db.pool);
+        const blocksRepository = new PostgresBlocksRepository(db.pool);
+        const transactionsRepository = new PostgresTransactionsRepository(db.pool);
+        const eventsRepository = new PostgresEventsRepository(db.pool);
+        const blocks = [buildFetchedBlock(88, hashFromNumber(87))];
+        for (let blockNumber = 89; blockNumber <= 100; blockNumber += 1) {
+            blocks.push(buildFetchedBlock(blockNumber, blocks[blocks.length - 1]?.block.hash ?? hashFromNumber(0)));
+        }
+        for (const block of blocks.filter((item) => item.block.number <= 97)) {
+            await blocksRepository.insert({
+                chainId: CHAIN_ID,
+                blockNumber: block.block.number,
+                blockHash: block.block.hash,
+                parentHash: block.block.parentHash,
+                blockTimestamp: block.block.timestamp,
+                fetchedAt: new Date(),
+            });
+            await transactionsRepository.insertMany(block.transactions);
+            await eventsRepository.insertMany(block.logs);
+        }
+        await chainCursorRepository.insert({
+            chainId: CHAIN_ID,
+            lastEnqueuedBlock: 99,
+            lastCommittedBlock: 90,
+            lastCommittedHash: hashFromNumber(90),
+            reorgVersion: 0,
+        });
+
+        await new HeadService(
+            { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 5, partitionSizeBlocks: 5 },
+            createMapBlockSource(100, blocks),
+            chainCursorRepository,
+            new PostgresBlockJobsRepository(db.pool),
+            blocksRepository,
+            transactionsRepository,
+            eventsRepository,
+            new PostgresTransactionManager(db.pool),
+        ).execute();
+
+        await expect(chainCursorRepository.get(CHAIN_ID)).resolves.toMatchObject({
+            lastCommittedBlock: 95,
+            lastEnqueuedBlock: 100,
+        });
+        await expect(db.countRows("voryn_events", "block_number <= 95")).resolves.toBe(0);
+        await expect(db.countRows("voryn_transactions", "block_number <= 95")).resolves.toBe(0);
+        await expect(db.countRows("voryn_events", "block_number > 95")).resolves.toBe(2);
+        await expect(db.listDataPartitions("voryn_events", CHAIN_ID)).resolves.toEqual([
+            "voryn_events_c1_b100",
+            "voryn_events_c1_b85",
+            "voryn_events_c1_b90",
+            "voryn_events_c1_b95",
+        ]);
+        await expect(db.listDataPartitions("voryn_transactions", CHAIN_ID)).resolves.toEqual([
+            "voryn_transactions_c1_b100",
+            "voryn_transactions_c1_b85",
+            "voryn_transactions_c1_b90",
+            "voryn_transactions_c1_b95",
+        ]);
+    });
+
+    test("head rebase creates partitions for a new window outside existing partitions", async () => {
+        const chainCursorRepository = new PostgresChainCursorRepository(db.pool);
+        const blockJobsRepository = new PostgresBlockJobsRepository(db.pool);
+        const floorBlock = buildFetchedBlock(4996, hashFromNumber(4995));
+        await chainCursorRepository.insert({
+            chainId: CHAIN_ID,
+            lastEnqueuedBlock: 12,
+            lastCommittedBlock: 10,
+            lastCommittedHash: hashFromNumber(10),
+            reorgVersion: 0,
+        });
+
+        await new HeadService(
+            { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 5, partitionSizeBlocks: 1000 },
+            createMapBlockSource(5000, [floorBlock]),
+            chainCursorRepository,
+            blockJobsRepository,
+            new PostgresBlocksRepository(db.pool),
+            new PostgresTransactionsRepository(db.pool),
+            new PostgresEventsRepository(db.pool),
+            new PostgresTransactionManager(db.pool),
+        ).execute();
+
+        await expect(db.listDataPartitions("voryn_events", CHAIN_ID)).resolves.toEqual([
+            "voryn_events_c1_b0",
+            "voryn_events_c1_b4000",
+            "voryn_events_c1_b5000",
+        ]);
+        await expect(db.listDataPartitions("voryn_transactions", CHAIN_ID)).resolves.toEqual([
+            "voryn_transactions_c1_b0",
+            "voryn_transactions_c1_b4000",
+            "voryn_transactions_c1_b5000",
+        ]);
+        await expect(db.countRows("voryn_block_jobs", "block_number BETWEEN 4996 AND 5000")).resolves.toBe(5);
     });
 
     test("sequencer rolls back fetched data on parent hash mismatch", async () => {

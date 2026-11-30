@@ -35,7 +35,7 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
 describe("integration services: reaction history gaps", () => {
     let db: IsolatedDbContext;
     beforeAll(async () => { db = await createIsolatedDbContext(DATABASE_URL); });
-    beforeEach(async () => { await db.truncatePipelineTables(); });
+    beforeEach(async () => { await db.truncatePipelineTables(); await db.createDataPartitions(CHAIN_ID, 85, 105, 1); });
     afterAll(async () => { await db.close(); });
 
     const fixture = async (streamType: StreamType) => {
@@ -107,7 +107,7 @@ describe("integration services: reaction history gaps", () => {
             await f.insertBlock(block90);
             if (cause === "head rebase") {
                 const head = new HeadService(
-                    { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 2 },
+                    { chainId: CHAIN_ID, delayBetweenTicksMs: 1, depthBlocks: 2, partitionSizeBlocks: 1000 },
                     createMapBlockSource(101, [block100, block101]),
                     f.chainCursorRepository,
                     f.blockJobsRepository,

@@ -71,6 +71,7 @@ query parameters, authorization data, or RPC payloads.
 `HeadWorker`:
 
 - `depthBlocks`: maximum block window that `head` keeps available for enqueueing. If committed progress falls behind this window, `head` rebases to the available boundary.
+- `partitionSizeBlocks`: required positive safe integer, the number of blocks in a new `voryn_events` and `voryn_transactions` partition. A new value applies only to partitions created after the change. See [Partition Size](#partition-size).
 - `initialBlock`: optional first block to process when no chain cursor exists. It must be within `[max(0, latestBlock - depthBlocks + 1), latestBlock]`; otherwise the head tick fails without writing a cursor or jobs. The first tick initializes the cursor; the next enqueues blocks starting with `initialBlock`. An existing cursor takes precedence.
 
 `FetchWorker`:
@@ -122,6 +123,33 @@ the same chain queue.
 
 Use conservative values first. High `fetchConcurrency` or too many fetch processes can overload the RPC provider,
 increase failed jobs, and make retries worse.
+
+## Partition Size
+
+`voryn_events` and `voryn_transactions` are split into partitions of `partitionSizeBlocks` blocks per chain.
+`HeadWorker` creates missing partitions in the same transaction that enqueues blocks, so a job never exists without a
+partition for its block. `RetentionWorker` drops partitions that are fully outside the retention window.
+
+The size is a trade-off:
+
+- Retention keeps up to `partitionSizeBlocks - 1` extra blocks, because only whole partitions are dropped.
+- Each new partition and each dropped partition is a short DDL operation. Very small partitions on a fast chain mean
+  frequent DDL and many tables.
+
+The same number of blocks covers very different time on different chains:
+
+| Chain | Block time | 1,000 blocks | 65,000 blocks |
+| --- | --- | --- | --- |
+| Ethereum | 12 s | ~3.3 hours | ~9 days |
+| Polygon PoS, Base | ~2 s | ~33 minutes | ~36 hours |
+| Arbitrum One | ~0.25 s | ~4 minutes | ~4.5 hours |
+
+Aim for roughly 20–70 partitions in the retention window, and avoid partitions shorter than about 30 minutes on fast
+chains. For example, with `retentionDepthBlocks = 65_000`, `1_000`–`3_000` fits Ethereum, while Arbitrum One needs
+about `10_000`.
+
+Changing `partitionSizeBlocks` later is safe: existing partitions keep their ranges, and new partitions start where the
+previous ones end.
 
 ## Reaction Workers
 
@@ -190,9 +218,21 @@ and errors together.
 
 ## Retention
 
-`retentionDepthBlocks` is the number of committed blocks to keep behind the current committed position.
-`RetentionWorker` deletes old rows from `voryn_block_jobs`, `voryn_blocks`, `voryn_transactions`, and `voryn_events` after data is outside the
-retention window.
+`retentionDepthBlocks` is the minimum number of committed blocks to keep behind the current committed position.
+`RetentionWorker` removes data that is outside the retention window:
+
+- `voryn_transactions` and `voryn_events` lose whole partitions (`DROP TABLE`), only when every block of a partition is
+  outside the window;
+- `voryn_block_jobs` and `voryn_blocks` lose rows up to the same boundary, so stored events always belong to stored
+  blocks.
+
+Because only whole partitions are dropped, retention keeps from `retentionDepthBlocks` to
+`retentionDepthBlocks + partitionSizeBlocks - 1` blocks. See [Partition Size](#partition-size).
+
+Dropping a partition briefly locks the chain's event or transaction table and first waits for running queries on it.
+While it waits, new queries of that chain wait behind it. Retention waits at most 5 seconds; then the whole cycle is
+rolled back and repeated on the next tick. Long application queries on `voryn_events` or `voryn_transactions` can
+therefore delay retention. Queries on these tables without a `block_number` filter read every partition of the chain.
 
 Choose a depth that covers:
 
@@ -441,6 +481,17 @@ Actions:
 - if exact replay is required, plan a separate restore/rebuild procedure and stop or change retention first;
 - do not set retention depth below operational recovery needs.
 
+### Retention or head fails with a lock timeout
+
+Symptoms:
+- `worker_tick_failed` for `retention` or `head` with a PostgreSQL `lock timeout` error;
+- old partitions stay longer than expected.
+
+Actions:
+- look for long-running queries or open transactions on `voryn_events`, `voryn_transactions`, or their partitions;
+- finish or shorten those queries; add a `block_number` filter to application queries;
+- the failed cycle changes nothing and is repeated on the next tick, so no manual cleanup is needed.
+
 ### Lock is already held
 
 Symptoms:
@@ -481,5 +532,6 @@ after the reorg. Keep reaction handlers idempotent and safe to run more than onc
 - RPC provider has enough rate limits for configured fetch scale.
 - `fetchConcurrency`, `fetchBatchSize`, and `maxBlocksPerTick` are set per chain according to RPC and PostgreSQL capacity.
 - `retentionDepthBlocks` is larger than expected reaction lag and incident response needs.
+- `partitionSizeBlocks` fits the chain block time and the retention window.
 - Reaction handlers are idempotent.
 - Operator runbooks include how to retry one failed block and a failed range.
