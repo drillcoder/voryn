@@ -89,6 +89,7 @@ describeLive("live rpc pipeline", () => {
             lastCommittedHash: previous.block.hash,
             reorgVersion: 0,
         });
+        await db.createDataPartitions(chainId, latest, latest);
         await blockJobsRepository.enqueueRange(chainId, latest, latest);
 
         const fetchService = new FetchService(
