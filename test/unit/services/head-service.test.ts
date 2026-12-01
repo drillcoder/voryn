@@ -727,10 +727,10 @@ test("head service rebases and enqueues new jobs when committed block is below f
     expect(getForUpdateCalls).toBe(1);
     expect(calls).toEqual([
         ["setPositions", 115, HASH_C, 115, transaction],
-        ["deleteEventsRange", 100, 115, transaction],
-        ["deleteTransactionsRange", 100, 115, transaction],
-        ["deleteBlocksRange", 100, 115, transaction],
         ["deleteJobsRange", 100, 115, transaction],
+        ["deleteBlocksRange", 100, 115, transaction],
+        ["deleteTransactionsRange", 100, 115, transaction],
+        ["deleteEventsRange", 100, 115, transaction],
         ["ensureTransactionPartitions", 116, 120, 1000, transaction],
         ["ensureEventPartitions", 116, 120, 1000, transaction],
         ["enqueueRange", 116, 120, transaction],

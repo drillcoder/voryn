@@ -502,10 +502,10 @@ test("sequencer service rolls back to common ancestor on parent hash mismatch", 
     expect(cursor.lastCommittedHash).toBe(hash9);
     expect(cursor.lastEnqueuedBlock).toBe(9);
     expect(calls).toEqual([
-        "delete-events-range:10:11:true",
-        "delete-tx-range:10:11:true",
-        "delete-blocks-range:10:11:true",
         "delete-jobs-range:10:11:true",
+        "delete-blocks-range:10:11:true",
+        "delete-tx-range:10:11:true",
+        "delete-events-range:10:11:true",
         "set-cursor:9:true",
         "rewind-workers:10:1:true",
     ]);

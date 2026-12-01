@@ -252,13 +252,7 @@ export class SequencerService {
             const rollbackFromBlock = ancestor.blockNumber + 1;
             const rollbackToBlock = cursor.lastEnqueuedBlock;
 
-            const deletedEvents = await this.eventsRepository.deleteBlockNumberRange(
-                chainId,
-                rollbackFromBlock,
-                rollbackToBlock,
-                transaction,
-            );
-            const deletedTransactions = await this.transactionsRepository.deleteBlockNumberRange(
+            const deletedBlockJobs = await this.blockJobsRepository.deleteBlockNumberRange(
                 chainId,
                 rollbackFromBlock,
                 rollbackToBlock,
@@ -270,7 +264,13 @@ export class SequencerService {
                 rollbackToBlock,
                 transaction,
             );
-            const deletedBlockJobs = await this.blockJobsRepository.deleteBlockNumberRange(
+            const deletedTransactions = await this.transactionsRepository.deleteBlockNumberRange(
+                chainId,
+                rollbackFromBlock,
+                rollbackToBlock,
+                transaction,
+            );
+            const deletedEvents = await this.eventsRepository.deleteBlockNumberRange(
                 chainId,
                 rollbackFromBlock,
                 rollbackToBlock,

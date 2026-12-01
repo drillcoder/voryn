@@ -226,7 +226,7 @@ test("fetch service stores fetched block data and marks job fetched", async () =
 
     await worker.execute();
 
-    expect(cleanupCalls).toEqual(["events:12", "transactions:12", "blocks:12"]);
+    expect(cleanupCalls).toEqual(["blocks:12", "transactions:12", "events:12"]);
     expect(savedBlocks).toEqual([12]);
     expect(savedTransactionCounts).toEqual([0]);
     expect(savedEventCounts).toEqual([0]);
