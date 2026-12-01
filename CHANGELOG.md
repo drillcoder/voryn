@@ -1,3 +1,9 @@
+## [1.6.1](https://github.com/drillcoder/voryn/compare/v1.6.0...v1.6.1) (2026-12-01)
+
+### Bug Fixes
+
+* use one delete order across services to avoid deadlocks ([553f186](https://github.com/drillcoder/voryn/commit/553f186afc1b308af6350e0b66f5a992bbe6eb2f))
+
 ## [1.6.0](https://github.com/drillcoder/voryn/compare/v1.5.1...v1.6.0) (2026-11-30)
 
 ### Features
