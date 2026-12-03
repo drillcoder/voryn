@@ -1,3 +1,9 @@
+## [1.7.0](https://github.com/drillcoder/voryn/compare/v1.6.1...v1.7.0) (2026-12-03)
+
+### Features
+
+* **reactions:** filter reaction streams in SQL with match conditions ([e7a25e0](https://github.com/drillcoder/voryn/commit/e7a25e07caed9fd82e5e258619691d28ee55107c))
+
 ## [1.6.1](https://github.com/drillcoder/voryn/compare/v1.6.0...v1.6.1) (2026-12-01)
 
 ### Bug Fixes
