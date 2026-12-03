@@ -393,8 +393,8 @@ test.each(["event", "transaction"] as const)(
                 await invokeTick(worker);
                 await worker.stop();
             }
-            expect(oldestSpy).toHaveBeenCalledExactlyOnceWith(1);
-            expect(oldestOverride).toHaveBeenCalledExactlyOnceWith(1);
+            expect(oldestSpy.mock.calls).toEqual([[1], [1]]);
+            expect(oldestOverride.mock.calls).toEqual([[1], [1]]);
         } finally {
             oldestSpy.mockRestore();
         }

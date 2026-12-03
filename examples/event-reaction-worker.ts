@@ -1,5 +1,8 @@
 import type { EventReactionHandler, EventReactionWorkerOptions } from "@drillcoder/voryn";
 import { EventReactionWorker } from "@drillcoder/voryn";
+import { id } from "ethers";
+
+const TRANSFER_TOPIC = id("Transfer(address,address,uint256)");
 
 (async () => {
     const handler: EventReactionHandler = async (event, db, workerName): Promise<void> => {
@@ -24,7 +27,8 @@ import { EventReactionWorker } from "@drillcoder/voryn";
         workerName: "event-reaction-worker",
         batchSize: 1000,
         confirmations: 12,
-        filter: (event) => event.index === 10,
+        match: () => ({ topic0: [TRANSFER_TOPIC] }),
+        filter: (event) => event.topics.length === 3,
         handler,
     };
 

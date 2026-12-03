@@ -192,7 +192,7 @@ test("reaction service reads committed events by cursor and advances processed p
 
     await service.execute();
 
-    expect(listCalls).toEqual([[5, 101, 99, 1, 2, 10]]);
+    expect(listCalls).toEqual([[5, 101, 99, 1, 2, 10, undefined]]);
     expect(handled).toEqual([[100, 0, 0], [101, 0, 1]]);
     expect(advanced).toEqual([
         { lastBlockNumber: 100, lastTransactionIndex: 0, lastLogIndex: 0 },
@@ -442,7 +442,7 @@ test("reaction service creates event cursor at current committed block when miss
     expect(inserts).toEqual([
         { lastBlockNumber: 22, lastTransactionIndex: -1, lastLogIndex: -1 },
     ]);
-    expect(listCalls).toEqual([[5, 22, 22, -1, -1, 10]]);
+    expect(listCalls).toEqual([[5, 22, 22, -1, -1, 10, undefined]]);
 });
 
 test("reaction service creates transaction cursor at current committed block when missing", async () => {
@@ -475,7 +475,7 @@ test("reaction service creates transaction cursor at current committed block whe
     expect(inserts).toEqual([
         { lastBlockNumber: 33, lastTransactionIndex: -1, lastLogIndex: -1 },
     ]);
-    expect(listCalls).toEqual([[5, 33, 33, -1, 10]]);
+    expect(listCalls).toEqual([[5, 33, 33, -1, 10, undefined]]);
 });
 
 test.each(["event", "transaction"] as const)(
@@ -515,9 +515,9 @@ test.each(["event", "transaction"] as const)(
 
         expect(inserted).toEqual([{ lastBlockNumber: 20, lastTransactionIndex: -1, lastLogIndex: -1 }]);
         if (streamType === "event") {
-            expect(eventList).toHaveBeenCalledWith(5, 22, 20, -1, -1, 10);
+            expect(eventList).toHaveBeenCalledWith(5, 22, 20, -1, -1, 10, undefined);
         } else {
-            expect(transactionList).toHaveBeenCalledWith(5, 22, 20, -1, 10);
+            expect(transactionList).toHaveBeenCalledWith(5, 22, 20, -1, 10, undefined);
         }
     },
 );
@@ -543,7 +543,7 @@ test("reaction service ignores initialBlock when a cursor already exists", async
 
     await service.execute();
     expect(insert).not.toHaveBeenCalled();
-    expect(list).toHaveBeenCalledWith(5, 22, 21, 0, 1, 10);
+    expect(list).toHaveBeenCalledWith(5, 22, 21, 0, 1, 10, undefined);
 });
 
 test.each([-1, 1.5, Number.NaN])(
@@ -642,7 +642,7 @@ test("reaction service limits reads by confirmations from the enqueued head", as
 
     await service.execute();
 
-    expect(listCalls).toEqual([[5, 98, 97, 0, 0, 10]]);
+    expect(listCalls).toEqual([[5, 98, 97, 0, 0, 10, undefined]]);
 });
 
 test("reaction service also limits reads by sequencer progress", async () => {
@@ -669,7 +669,7 @@ test("reaction service also limits reads by sequencer progress", async () => {
 
     await service.execute();
 
-    expect(listCalls).toEqual([[5, 95, 94, 0, 10]]);
+    expect(listCalls).toEqual([[5, 95, 94, 0, 10, undefined]]);
 });
 
 test.each([
@@ -860,5 +860,5 @@ test("reaction service uses a worker cursor concurrently created under the chain
     await service.execute();
 
     expect(insert).not.toHaveBeenCalled();
-    expect(list).toHaveBeenCalledWith(5, 101, 100, 0, 0, 10);
+    expect(list).toHaveBeenCalledWith(5, 101, 100, 0, 0, 10, undefined);
 });

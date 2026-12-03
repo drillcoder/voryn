@@ -24,7 +24,11 @@ import type {
     DataHex,
     DbExecutor,
     DbQueryResult,
+    EventReactionMatch,
+    EventReactionMatcher,
     EventReactionPrepare,
+    TransactionReactionMatch,
+    TransactionReactionMatcher,
     TransactionReactionPrepare,
     EventReactionFilter,
     EventReactionHandler,
@@ -95,6 +99,9 @@ interface PublicApiTypesCompile {
     DbQueryResult: DbQueryResult;
     EventReactionFilter: EventReactionFilter;
     EventReactionHandler: EventReactionHandler;
+    EventReactionMatch: EventReactionMatch;
+    EventReactionMatcher: EventReactionMatcher;
+    EventReactionPrepare: EventReactionPrepare;
     EventReactionWorkerDatabaseDependencies: EventReactionWorkerDatabaseDependencies;
     EventReactionWorkerOptions: EventReactionWorkerOptions;
     EventsRepository: EventsRepository;
@@ -125,6 +132,9 @@ interface PublicApiTypesCompile {
     TransactionManager: TransactionManager;
     TransactionReactionFilter: TransactionReactionFilter;
     TransactionReactionHandler: TransactionReactionHandler;
+    TransactionReactionMatch: TransactionReactionMatch;
+    TransactionReactionMatcher: TransactionReactionMatcher;
+    TransactionReactionPrepare: TransactionReactionPrepare;
     TransactionReactionWorkerDatabaseDependencies: TransactionReactionWorkerDatabaseDependencies;
     TransactionReactionWorkerOptions: TransactionReactionWorkerOptions;
     TransactionsRepository: TransactionsRepository;
@@ -203,8 +213,12 @@ const oldEventHandler: EventReactionHandler = async () => "processed";
 const oldTransactionHandler: TransactionReactionHandler = async () => "skipped";
 declare const validEventOptions: EventReactionWorkerOptions;
 declare const validTransactionOptions: TransactionReactionWorkerOptions;
-const { filter: removedEventFilter, ...missingEventFilter } = validEventOptions;
-const { filter: removedTransactionFilter, ...missingTransactionFilter } = validTransactionOptions;
+const { filter: removedEventFilter, match: removedEventMatch, ...missingEventFilter } = validEventOptions;
+const {
+    filter: removedTransactionFilter,
+    match: removedTransactionMatch,
+    ...missingTransactionFilter
+} = validTransactionOptions;
 const unfilteredEventOptions: EventReactionWorkerOptions = missingEventFilter;
 const unfilteredTransactionOptions: TransactionReactionWorkerOptions = missingTransactionFilter;
 // @ts-expect-error Skip thresholds are no longer public options.
@@ -223,12 +237,13 @@ const invalidEventHandlerOptions: EventReactionWorkerOptions = missingEventHandl
 // @ts-expect-error Transaction options require a handler.
 const invalidTransactionHandlerOptions: TransactionReactionWorkerOptions = missingTransactionHandler;
 
+const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const preparedEventWorker = EventReactionWorker.create({
     ...validEventOptions,
-    prepare: async (events) => {
-        // @ts-expect-error Preparation receives a readonly batch.
-        const mutable: PipelineEvent[] = events;
-        return new Set(events.map((event) => event.address));
+    prepare: async () => new Set([addressHexLiteral]),
+    match: (addresses) => {
+        const typed: Set<AddressHex> | undefined = addresses;
+        return { topic0: [TRANSFER_TOPIC], topic2: [addressHexLiteral], address: [...(typed ?? [])] };
     },
     filter: (event, addresses) => (addresses?.has(event.address) ?? false),
     handler: async (event, db, workerName, addresses) => {
@@ -238,13 +253,14 @@ const preparedEventWorker = EventReactionWorker.create({
 });
 const preparedTransactionWorker = TransactionReactionWorker.create({
     ...validTransactionOptions,
-    prepare: async (transactions) => new Set(transactions.map((transaction) => transaction.from)),
+    prepare: async () => new Set([addressHexLiteral]),
+    match: (addresses) => [{ from: [...(addresses ?? [])] }, { to: [null], selectors: ["0xa9059cbb"] }],
     filter: (transaction, addresses) => (addresses?.has(transaction.from) ?? false),
     handler: async (transaction, db, workerName, addresses) => {
         await db.query("SELECT $1, $2", [(addresses?.has(transaction.from) ?? false), workerName]);
     },
 });
-const { prepare: omittedPreparation, ...optionsWithoutPreparation } = validEventOptions;
+const { prepare: omittedPreparation, match: omittedMatch, ...optionsWithoutPreparation } = validEventOptions;
 const missingPreparation: EventReactionWorkerOptions<Set<string>> = {
     ...optionsWithoutPreparation,
     filter: () => true,
@@ -262,16 +278,47 @@ void TransactionReactionWorker.create({
     // @ts-expect-error Preparation does not allow asynchronous filters.
     filter: async () => true,
 });
+void EventReactionWorker.create({
+    ...validEventOptions,
+    // @ts-expect-error Match must return conditions synchronously.
+    match: async () => ({ topic0: [TRANSFER_TOPIC] }),
+});
+void TransactionReactionWorker.create({
+    ...validTransactionOptions,
+    // @ts-expect-error Transaction conditions do not support topics.
+    match: () => ({ topic0: [TRANSFER_TOPIC] }),
+});
+void EventReactionWorker.create({
+    ...validEventOptions,
+    // @ts-expect-error Preparation no longer receives stream items.
+    prepare: async (events: readonly PipelineEvent[]) => events.length,
+});
+void TransactionReactionWorker.create({
+    ...validTransactionOptions,
+    // @ts-expect-error Preparation no longer receives stream items.
+    prepare: async (transactions: readonly PipelineTransaction[]) => transactions.length,
+});
+void EventReactionWorker.create({
+    ...validEventOptions,
+    prepare: async () => new Set<string>(),
+    // @ts-expect-error The match context must match the preparation result.
+    match: (context: number) => ({ topic0: [String(context)] }),
+});
 void preparedEventWorker;
 void preparedTransactionWorker;
 
-const eventPreparation: EventReactionPrepare<Set<string>> = async (events) =>
-    new Set(events.map((event) => event.address));
-const transactionPreparation: TransactionReactionPrepare<Set<string>> = async (transactions) =>
-    new Set(transactions.map((transaction) => transaction.from));
+const eventPreparation: EventReactionPrepare<Set<string>> = async () => new Set([addressHexLiteral]);
+const transactionPreparation: TransactionReactionPrepare<Set<string>> = async () => new Set([addressHexLiteral]);
+const eventMatcher: EventReactionMatcher<Set<string>> = (addresses) => ({ address: [...(addresses ?? [])] });
+const transactionMatcher: TransactionReactionMatcher = () => [];
+const eventConditions: readonly EventReactionMatch[] = [{}, { topic1: [TRANSFER_TOPIC] }];
+const transactionConditions: readonly TransactionReactionMatch[] = [{ to: [addressHexLiteral, null] }];
+// @ts-expect-error Only the transaction recipient list accepts null.
+const nullableSender: TransactionReactionMatch = { from: [null] };
 const typedPreparedOptions: EventReactionWorkerOptions<Set<string>> = {
-    ...validEventOptions,
+    ...optionsWithoutPreparation,
     prepare: eventPreparation,
+    match: eventMatcher,
     filter: (event, addresses) => (addresses?.has(event.address) ?? false),
     handler: async (event, db, workerName, addresses) => {
         await db.query("SELECT $1, $2", [(addresses?.has(event.address) ?? false), workerName]);
@@ -285,8 +332,12 @@ void TransactionReactionWorker.create({
     // @ts-expect-error The handler context must match preparation.
     handler: async (_item, _db, _name, context: number) => { Number.isInteger(context); },
 });
-// @ts-expect-error An event preparation cannot prepare transactions.
-void TransactionReactionWorker.create({ ...validTransactionOptions, prepare: eventPreparation });
+void TransactionReactionWorker.create({ ...validTransactionOptions, match: transactionMatcher });
+void TransactionReactionWorker.create({
+    ...validTransactionOptions,
+    // @ts-expect-error An event matcher cannot select transactions.
+    match: eventMatcher,
+});
 
 declare const event: PipelineEvent;
 declare const transaction: PipelineTransaction;
@@ -325,7 +376,7 @@ void EventReactionWorker.create(unfilteredEventOptions);
 void TransactionReactionWorker.create(unfilteredTransactionOptions);
 const unfilteredPreparedEvent: Promise<EventReactionWorker<Set<AddressHex>>> = EventReactionWorker.create({
     ...missingEventFilter,
-    prepare: async (events) => new Set(events.map((item) => item.address)),
+    prepare: async () => new Set([addressHexLiteral]),
     handler: async (item, db, workerName, addresses) => {
         await db.query("SELECT $1, $2", [(addresses?.has(item.address) ?? false), workerName]);
     },
@@ -333,7 +384,7 @@ const unfilteredPreparedEvent: Promise<EventReactionWorker<Set<AddressHex>>> = E
 const unfilteredPreparedTransaction: Promise<TransactionReactionWorker<Set<AddressHex>>> =
     TransactionReactionWorker.create({
         ...missingTransactionFilter,
-        prepare: async (transactions) => new Set(transactions.map((item) => item.from)),
+        prepare: async () => new Set([addressHexLiteral]),
         handler: async (item, db, workerName, addresses) => {
             await db.query("SELECT $1, $2", [(addresses?.has(item.from) ?? false), workerName]);
         },

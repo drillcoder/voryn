@@ -2,7 +2,7 @@ import type { DbExecutor } from "../interfaces/db.js";
 import type { Logger } from "../interfaces/logger.js";
 import { noopLogger } from "../interfaces/logger.js";
 import type { ChainCursor, WorkerCursor, WorkerCursorPosition } from "../interfaces/pipeline.js";
-import type { ReactionCallbacks } from "../interfaces/reaction.js";
+import type { EventReactionMatch, ReactionCallbacks, TransactionReactionMatch } from "../interfaces/reaction.js";
 import type { PipelineEvent, PipelineTransaction } from "../interfaces/pipeline.js";
 import type {
     BlocksRepository,
@@ -15,6 +15,10 @@ import type { TransactionManager } from "../interfaces/transaction-manager.js";
 import type { BlockNumber, ChainId } from "../types/chain.js";
 import type { StreamType } from "../types/pipeline.js";
 import { assertNonNegativeSafeInteger, assertPositiveSafeInteger } from "../utils/options.js";
+import { normalizeEventMatch, normalizeTransactionMatch } from "../utils/reaction-match.js";
+
+const SCAN_WINDOW_BLOCKS = 1000;
+const END_OF_BLOCK_INDEX = 2147483647;
 
 export interface ReactionServiceConfig {
     chainId: ChainId;
@@ -46,19 +50,25 @@ type ReactionServiceOptions<TContext> =
     | EventReactionServiceOptions<TContext>
     | TransactionReactionServiceOptions<TContext>;
 
-interface EventReactionServiceOptions<TContext>
-    extends ReactionServiceBaseOptions<"event">, ReactionCallbacks<PipelineEvent, TContext> {
+interface EventReactionServiceOptions<TContext> extends ReactionServiceBaseOptions<"event">,
+    ReactionCallbacks<PipelineEvent, EventReactionMatch, TContext> {
     eventsRepository: EventsRepository;
 }
 
-interface TransactionReactionServiceOptions<TContext>
-    extends ReactionServiceBaseOptions<"transaction">, ReactionCallbacks<PipelineTransaction, TContext> {
+interface TransactionReactionServiceOptions<TContext> extends ReactionServiceBaseOptions<"transaction">,
+    ReactionCallbacks<PipelineTransaction, TransactionReactionMatch, TContext> {
     transactionsRepository: TransactionsRepository;
 }
 
 interface ReactionState {
     chainCursor: ChainCursor;
     workerCursor: WorkerCursor;
+}
+
+interface ReactionScan<TContext> {
+    cursor: WorkerCursor;
+    windowEnd: BlockNumber;
+    context: TContext | undefined;
 }
 
 class InvalidatedReactionBatch extends Error {}
@@ -107,15 +117,39 @@ export class ReactionService<TContext = undefined> {
             return;
         }
 
-        if (options.streamType === "event") {
-            const events = await options.eventsRepository.listAfterPosition(
+        const windowEnd = Math.min(maxBlockNumber, cursor.position.lastBlockNumber + SCAN_WINDOW_BLOCKS);
+        if (firstUnreadBlock(cursor.position) > windowEnd) {
+            this.logger.debug(`${options.streamType}_reaction_tick_no_new_blocks`, {
                 chainId,
-                maxBlockNumber,
-                cursor.position.lastBlockNumber,
-                cursor.position.lastTransactionIndex,
-                cursor.position.lastLogIndex,
-                batchSize,
-            );
+                workerName,
+                cursorPosition: cursor.position,
+            });
+            return;
+        }
+
+        let context: TContext | undefined;
+        if (options.prepare !== undefined) {
+            context = await options.prepare();
+            const currentChainCursor = await chainCursorRepository.get(chainId);
+            if (currentChainCursor?.reorgVersion !== cursor.reorgVersion) {
+                return;
+            }
+        }
+        const scan: ReactionScan<TContext> = { cursor, windowEnd, context };
+
+        if (options.streamType === "event") {
+            const conditions = options.match === undefined ? undefined : normalizeEventMatch(options.match(context));
+            const events = conditions?.length === 0
+                ? []
+                : await options.eventsRepository.listAfterPosition(
+                    chainId,
+                    windowEnd,
+                    cursor.position.lastBlockNumber,
+                    cursor.position.lastTransactionIndex,
+                    cursor.position.lastLogIndex,
+                    batchSize,
+                    conditions,
+                );
             await this.processItems(
                 events,
                 (event) => ({
@@ -124,19 +158,25 @@ export class ReactionService<TContext = undefined> {
                     lastLogIndex: event.index,
                 }),
                 options,
-                cursor.reorgVersion,
+                scan,
             );
 
             return;
         }
 
-        const transactions = await options.transactionsRepository.listAfterPosition(
-            chainId,
-            maxBlockNumber,
-            cursor.position.lastBlockNumber,
-            cursor.position.lastTransactionIndex,
-            batchSize,
-        );
+        const conditions = options.match === undefined
+            ? undefined
+            : normalizeTransactionMatch(options.match(context));
+        const transactions = conditions?.length === 0
+            ? []
+            : await options.transactionsRepository.listAfterPosition(
+                chainId,
+                windowEnd,
+                cursor.position.lastBlockNumber,
+                cursor.position.lastTransactionIndex,
+                batchSize,
+                conditions,
+            );
         await this.processItems(
             transactions,
             (transaction) => ({
@@ -145,7 +185,7 @@ export class ReactionService<TContext = undefined> {
                 lastLogIndex: -1,
             }),
             options,
-            cursor.reorgVersion,
+            scan,
         );
     }
 
@@ -154,31 +194,16 @@ export class ReactionService<TContext = undefined> {
         return workerCursorsRepository.delete(config.workerName, config.chainId, streamType);
     }
 
-    private async processItems<TItem>(
+    private async processItems<TItem, TMatch>(
         items: TItem[],
         getPosition: (item: TItem) => WorkerCursorPosition,
-        callbacks: ReactionCallbacks<TItem, TContext>,
-        reorgVersion: number,
+        callbacks: ReactionCallbacks<TItem, TMatch, TContext>,
+        scan: ReactionScan<TContext>,
     ): Promise<void> {
-        if (items.length === 0) {
-            this.logger.debug(`${this.options.streamType}_reaction_tick_no_items`, {
-                chainId: this.options.config.chainId,
-                workerName: this.options.config.workerName,
-            });
-            return;
-        }
-
-        let context: TContext | undefined;
-        if (callbacks.prepare !== undefined) {
-            context = await callbacks.prepare(items);
-            const chainCursor = await this.options.chainCursorRepository.get(this.options.config.chainId);
-            if (chainCursor?.reorgVersion !== reorgVersion) {
-                return;
-            }
-        }
-
-        const { config, streamType, workerCursorsRepository } = this.options;
-        const { workerName, chainId } = config;
+        const { config, streamType, workerCursorsRepository, blocksRepository } = this.options;
+        const { workerName, chainId, batchSize } = config;
+        const { context, windowEnd } = scan;
+        const reorgVersion = scan.cursor.reorgVersion;
         let pendingSkippedPosition: WorkerCursorPosition | null = null;
         let processedCount = 0;
         let skippedCount = 0;
@@ -249,11 +274,41 @@ export class ReactionService<TContext = undefined> {
             }
         }
 
-        if (!await flushSkipped()) {
+        const advanceToWindowEnd = async (): Promise<boolean> => {
+            const oldestBlock = await blocksRepository.getOldestBlockNumber(chainId);
+            if (oldestBlock === null || oldestBlock > firstUnreadBlock(scan.cursor.position)) {
+                return flushSkipped();
+            }
+
+            const position: WorkerCursorPosition = {
+                lastBlockNumber: windowEnd,
+                lastTransactionIndex: END_OF_BLOCK_INDEX,
+                lastLogIndex: END_OF_BLOCK_INDEX,
+            };
+            if (!await advance(position)) {
+                return false;
+            }
+            lastAdvancedPosition = position;
+            pendingSkippedPosition = null;
+            return true;
+        };
+
+        const completed = items.length < batchSize ? await advanceToWindowEnd() : await flushSkipped();
+        if (!completed) {
             return;
         }
 
-        const message = `${this.options.streamType}_reaction_tick_scanned`;
+        if (items.length === 0) {
+            this.logger.debug(`${streamType}_reaction_tick_no_items`, {
+                chainId,
+                workerName,
+                windowEnd,
+                lastAdvancedPosition,
+            });
+            return;
+        }
+
+        const message = `${streamType}_reaction_tick_scanned`;
         const meta = {
             chainId,
             workerName,
@@ -387,7 +442,7 @@ export class ReactionService<TContext = undefined> {
                 workerName,
                 streamType,
                 previousPosition: result.previousPosition,
-                fromBlock: Math.max(0, result.previousPosition.lastBlockNumber),
+                fromBlock: Math.max(0, firstUnreadBlock(result.previousPosition)),
                 toBlock: firstAvailableBlock - 1,
                 firstAvailableBlock,
             });
@@ -401,6 +456,12 @@ export class ReactionService<TContext = undefined> {
     ): firstAvailableBlock is BlockNumber {
         return firstAvailableBlock !== null
             && firstAvailableBlock <= state.chainCursor.lastCommittedBlock
-            && state.workerCursor.position.lastBlockNumber < firstAvailableBlock;
+            && firstUnreadBlock(state.workerCursor.position) < firstAvailableBlock;
     }
+}
+
+function firstUnreadBlock(position: WorkerCursorPosition): BlockNumber {
+    return position.lastTransactionIndex === END_OF_BLOCK_INDEX
+        ? position.lastBlockNumber + 1
+        : position.lastBlockNumber;
 }

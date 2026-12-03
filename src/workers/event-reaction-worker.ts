@@ -2,7 +2,7 @@ import type { Pool } from "pg";
 import type { Logger } from "../interfaces/logger.js";
 import type { LeaderLock } from "../interfaces/leader-lock.js";
 import type { PipelineEvent } from "../interfaces/pipeline.js";
-import type { ReactionCallbacks } from "../interfaces/reaction.js";
+import type { EventReactionMatch, ReactionCallbacks } from "../interfaces/reaction.js";
 import type {
     BlocksRepository,
     ChainCursorRepository,
@@ -36,7 +36,7 @@ export type EventReactionWorkerOptions<TContext = undefined> =
     RuntimeLoggerOptions
     & ReactionServiceConfig
     & RuntimeDbOptions<EventReactionWorkerDatabaseDependencies>
-    & ReactionCallbacks<PipelineEvent, TContext>;
+    & ReactionCallbacks<PipelineEvent, EventReactionMatch, TContext>;
 
 export class EventReactionWorker<TContext = undefined> extends ReactionPollingWorker<TContext> {
     static async create<TContext = undefined>(

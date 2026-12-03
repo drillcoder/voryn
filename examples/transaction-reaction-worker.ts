@@ -3,6 +3,9 @@ import type {
     TransactionReactionWorkerOptions,
 } from "@drillcoder/voryn";
 import { TransactionReactionWorker } from "@drillcoder/voryn";
+import { id } from "ethers";
+
+const TRANSFER_SELECTOR = id("transfer(address,uint256)").slice(0, 10);
 
 (async () => {
     const handler: TransactionReactionHandler = async (transaction, db, workerName): Promise<void> => {
@@ -27,7 +30,8 @@ import { TransactionReactionWorker } from "@drillcoder/voryn";
         workerName: "transaction-reaction-worker",
         batchSize: 500,
         confirmations: 12,
-        filter: (transaction) => transaction.index === 10,
+        match: () => [{ selectors: [TRANSFER_SELECTOR] }, { to: [null] }],
+        filter: (transaction) => transaction.value !== "0" || transaction.to !== null,
         handler,
     };
 

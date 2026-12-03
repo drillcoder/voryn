@@ -294,35 +294,66 @@ Examples:
 - [EventReactionWorker](./examples/event-reaction-worker.ts)
 - [TransactionReactionWorker](./examples/transaction-reaction-worker.ts)
 
-### Batch preparation
+### Selection conditions and preparation
 
-`prepare(items)` lets you prepare shared data once for the entire batch, such as loading rules
-from a database or external service. Voryn waits for preparation before processing items and passes
-its result to `filter` and `handler` as the batch context.
+Each tick runs in this order: `prepare()` → `match(context)` → stream read → `filter` → `handler`.
 
-Both `prepare` and `filter` are optional: the prepared data may be needed only by the handler.
-The result type is inferred automatically; callback arguments include `undefined`, so the example
-uses `?.` to check access to the address set.
+`match(context)` is an optional synchronous function. It returns a condition or an array of conditions.
+PostgreSQL applies them while reading the stream, so items that do not match are never loaded.
+
+- An event condition has lists `address`, `topic0`, `topic1`, `topic2` and `topic3`. `topicN` is compared with
+  the topic at index N; an event with fewer topics does not match a condition on that index.
+- A transaction condition has lists `from`, `to` and `selectors` (the first 4 bytes of `data`).
+  `null` in the `to` list means a transaction without a recipient, that is, contract creation.
+- Values inside one list are combined with OR, different fields with AND, and conditions of an array with OR.
+- A missing field means "any value", so `{}` selects every item.
+- An empty list means "nothing": `{ address: [] }` matches no item. If `match` returns `[]` or only such conditions,
+  the stream is not read.
+- An address is 20-byte hex, a topic 32-byte hex and a selector 4-byte hex. Case does not matter.
+  An invalid result, an unknown field or a Promise fails the tick before the read; the cursor does not move.
+
+Without `match`, the reaction reads every stream item. `filter` stays an optional exact check after `match`
+for rules that conditions cannot express.
+
+`prepare()` takes no arguments. It runs once per tick before `match` and the read, and only when the reaction has
+unread blocks. Use it to load data for the tick, for example subscriptions from a database or an external service.
+Its result (the context) is passed to `match`, `filter` and `handler`. Without prepare, the context is undefined.
+The context type is inferred automatically and includes `undefined`, so the example checks it with `??` and `?.`.
 
 ```ts
+import { id } from "ethers";
+
+const SYNC_TOPIC = id("Sync(uint112,uint112)");
+
 const worker = await EventReactionWorker.create({
     chainId: 1,
-    workerName: "prepared-events",
+    workerName: "watched-pairs",
     delayBetweenTicksMs: 1000,
     batchSize: 100,
     confirmations: 12,
     dbUrl: "postgres://user:pass@localhost:5432/voryn",
     logLevel: "info",
-    prepare: async (events) => new Set(events.map((event) => event.address)),
-    filter: (event, addresses) => (addresses?.has(event.address) ?? false),
-    handler: async (event, db, workerName, addresses) => {
-        await db.query("SELECT $1, $2", [(addresses?.has(event.address) ?? false), workerName]);
+    prepare: async () => new Set(["0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc"]),
+    match: (pairs) => ({ topic0: [SYNC_TOPIC], address: [...(pairs ?? [])] }),
+    handler: async (event, db, workerName, pairs) => {
+        await db.query("SELECT $1, $2", [(pairs?.has(event.address) ?? false), workerName]);
     },
 });
 ```
 
-The example builds an address set locally; your prepare can instead load rules or other batch data from a database
-or external service. Without prepare, context is undefined.
+The example builds the address set locally; your prepare can instead load it from a database or an external service.
+
+### Scanning window
+
+One tick looks at no more than 1000 blocks after the cursor block. This is an internal limit without an option.
+If the read returns fewer than `batchSize` items and all of them are handled or skipped, the cursor moves to the end
+of the scanned window: `(windowEnd, 2147483647, 2147483647)`. This position means "block `windowEnd` is fully passed",
+so the next tick starts with block `windowEnd + 1`. A reaction with rare matches therefore keeps its cursor and lag
+up to date. The cursor moves to the window end only while the window blocks are still stored; otherwise it stays on
+the last handled or skipped item, and the usual `reaction_history_gap` check applies on a later tick.
+
+Voryn stores the addresses `address`, `from` and `to` and the `topics` in lower case, and handlers receive them
+in lower case.
 
 ## Metrics and recovery
 

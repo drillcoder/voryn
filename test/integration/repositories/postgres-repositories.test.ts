@@ -17,8 +17,11 @@ import type { FetchedBlock } from "../../../src/interfaces/chain.js";
 import { buildFetchedBlock, CHAIN_ID, hashFromNumber } from "../helpers/fixtures.js";
 import type { IsolatedDbContext } from "../helpers/test-db.js";
 import { createIsolatedDbContext, getRequiredDatabaseUrl } from "../helpers/test-db.js";
+import { asAddress, asHash32, asHexData } from "../../../src/utils/hex.js";
 
 const DATABASE_URL = getRequiredDatabaseUrl();
+const CHECKSUM_ADDRESS = asAddress("0x90661cE00457cDDFb0d2396E619FeC80cBEF2B2f");
+const MIXED_TOPIC = asHash32("0xDDF252AD1BE2C89B69C2B068FC378DAA952BA7F163C4A11628F55A4DF523B3EF");
 
 describe("integration repositories: postgres", () => {
     let db: IsolatedDbContext;
@@ -49,8 +52,10 @@ describe("integration repositories: postgres", () => {
         await eventsRepository.insertMany(block.logs);
 
         const savedBlock = await blocksRepository.get(CHAIN_ID, blockNumber);
-        const transactions = await transactionsRepository.listAfterPosition(CHAIN_ID, blockNumber, 0, -1, 10);
-        const events = await eventsRepository.listAfterPosition(CHAIN_ID, blockNumber, 0, -1, -1, 10);
+        const transactions = await transactionsRepository.listAfterPosition(
+            CHAIN_ID, blockNumber, 0, -1, 10, undefined,
+        );
+        const events = await eventsRepository.listAfterPosition(CHAIN_ID, blockNumber, 0, -1, -1, 10, undefined);
 
         expect(savedBlock?.blockHash).toBe(block.block.hash);
         expect(transactions.map((transaction) => transaction.index)).toEqual([0, 1]);
@@ -58,6 +63,33 @@ describe("integration repositories: postgres", () => {
         await expect(db.countRows("voryn_blocks")).resolves.toBe(1);
         await expect(db.countRows("voryn_transactions")).resolves.toBe(2);
         await expect(db.countRows("voryn_events")).resolves.toBe(2);
+    });
+
+    test("stream inserts store addresses and topics in lower case", async () => {
+        const transactionsRepository = new PostgresTransactionsRepository(db.pool);
+        const eventsRepository = new PostgresEventsRepository(db.pool);
+        const block = buildFetchedBlock(301, hashFromNumber(300), 2);
+        const [firstTransaction, secondTransaction] = block.transactions;
+        const [firstLog] = block.logs;
+
+        await transactionsRepository.insertMany([
+            { ...firstTransaction, from: CHECKSUM_ADDRESS, to: CHECKSUM_ADDRESS, data: asHexData("0xABCDEF01") },
+            { ...secondTransaction, from: CHECKSUM_ADDRESS, to: null },
+        ]);
+        await eventsRepository.insertMany([
+            { ...firstLog, address: CHECKSUM_ADDRESS, topics: [MIXED_TOPIC], data: asHexData("0xABCD") },
+        ]);
+
+        const transactions = await transactionsRepository.listAfterPosition(CHAIN_ID, 301, 0, -1, 10, undefined);
+        const events = await eventsRepository.listAfterPosition(CHAIN_ID, 301, 0, -1, -1, 10, undefined);
+
+        expect(transactions.map(({ from, to, data }) => ({ from, to, data }))).toEqual([
+            { from: CHECKSUM_ADDRESS.toLowerCase(), to: CHECKSUM_ADDRESS.toLowerCase(), data: "0xABCDEF01" },
+            { from: CHECKSUM_ADDRESS.toLowerCase(), to: null, data: "0x1234" },
+        ]);
+        expect(events.map(({ address, topics, data }) => ({ address, topics, data }))).toEqual([
+            { address: CHECKSUM_ADDRESS.toLowerCase(), topics: [MIXED_TOPIC.toLowerCase()], data: "0xABCD" },
+        ]);
     });
 
     test("worker cursor advance and reorg rewind are ordered by version", async () => {

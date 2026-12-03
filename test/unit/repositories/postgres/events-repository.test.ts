@@ -18,7 +18,7 @@ test("listAfterPosition returns empty result when limit is zero", async () => {
     const query = vi.fn();
     const repository = new PostgresEventsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 0)).resolves.toEqual([]);
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 0, undefined)).resolves.toEqual([]);
     expect(query).not.toHaveBeenCalled();
 });
 
@@ -39,7 +39,7 @@ test("listAfterPosition maps event rows", async () => {
     }));
     const repository = new PostgresEventsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 5)).resolves.toMatchObject([
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 5, undefined)).resolves.toMatchObject([
         {
             chainId: 1,
             blockNumber: 10,
@@ -110,7 +110,7 @@ test("listAfterPosition throws when topics payload is invalid", async () => {
     }));
     const repository = new PostgresEventsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 5)).rejects.toThrow(
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 5, undefined)).rejects.toThrow(
         "invalid topics: expected array of hashes",
     );
 });
@@ -196,4 +196,47 @@ test("dropPartitionsThrough drops voryn_events partitions in the transaction", a
     await expect(repository.dropPartitionsThrough(1, 999, transaction.executor)).resolves.toBe(1);
     expect(pool.sql).toEqual([]);
     expect(transaction.sql).toContain("DROP TABLE \"voryn_events_c1_b0\"");
+});
+
+test("insertMany lowercases address and topics only", async () => {
+    const query = vi.fn(async () => ({ rows: [], rowCount: 1 }));
+    const repository = new PostgresEventsRepository(createExecutor(query));
+    const checksum = asAddress("0x90661cE00457cDDFb0d2396E619FeC80cBEF2B2f");
+    const upperTopic = asHash32("0xDDF252AD1BE2C89B69C2B068FC378DAA952BA7F163C4A11628F55A4DF523B3EF");
+    const upperData = asHexData("0xABCD");
+
+    await repository.insertMany([{
+        chainId: 1, blockNumber: 10, blockHash: HASH_A, transactionIndex: 0, transactionHash: TX_HASH,
+        index: 0, address: checksum, topics: [upperTopic], data: upperData,
+    }]);
+
+    const calls = query.mock.calls as unknown as Array<[string, readonly unknown[] | undefined]>;
+    expect(calls[0]?.[1]).toEqual([
+        1, 10, HASH_A, 0, TX_HASH, 0, checksum.toLowerCase(), [upperTopic.toLowerCase()], upperData,
+    ]);
+});
+
+test("listAfterPosition appends event conditions as array params", async () => {
+    const query = vi.fn(async () => ({ rows: [], rowCount: 0 }));
+    const repository = new PostgresEventsRepository(createExecutor(query));
+
+    await repository.listAfterPosition(1, 10, 9, 0, 0, 5, [
+        { address: [ADDRESS], topic0: [TOPIC], topic2: [TOPIC] },
+        { topic3: [TOPIC] },
+    ]);
+
+    const calls = query.mock.calls as unknown as Array<[string, readonly unknown[] | undefined]>;
+    expect(calls[0]?.[0]).toContain(
+        "AND ((address = ANY($7::text[]) AND topics[1] = ANY($8::text[]) AND topics[3] = ANY($9::text[]))"
+        + " OR (topics[4] = ANY($10::text[])))",
+    );
+    expect(calls[0]?.[1]).toEqual([1, 10, 9, 0, 0, 5, [ADDRESS], [TOPIC], [TOPIC], [TOPIC]]);
+});
+
+test("listAfterPosition skips the query for empty event conditions", async () => {
+    const query = vi.fn();
+    const repository = new PostgresEventsRepository(createExecutor(query));
+
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, 5, [])).resolves.toEqual([]);
+    expect(query).not.toHaveBeenCalled();
 });

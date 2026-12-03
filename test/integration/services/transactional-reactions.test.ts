@@ -39,7 +39,7 @@ describe("integration: transactional reactions", () => {
 
     const fixture = async (
         streamType: StreamType,
-        prepare?: (items: readonly (PipelineEvent | PipelineTransaction)[]) => Promise<undefined>,
+        prepare?: () => Promise<undefined>,
     ) => {
         const pool = context.pool;
         const transactionManager = new PostgresTransactionManager(pool);
@@ -60,11 +60,13 @@ describe("integration: transactional reactions", () => {
             0,
         );
         const handled: number[] = [];
+        const handledHashes: string[] = [];
         let action: (item: PipelineEvent | PipelineTransaction, db: DbExecutor) => Promise<void> =
             async () => undefined;
         const handler = async (item: PipelineEvent | PipelineTransaction, db: DbExecutor, name: string) => {
             expect(name).toBe("aggregate");
             handled.push(item.index);
+            handledHashes.push(item.blockHash);
             await db.query("INSERT INTO reaction_totals (item_index, total) VALUES ($1, 1) "
                 + "ON CONFLICT (item_index) DO UPDATE SET total = reaction_totals.total + 1", [item.index]);
             await action(item, db);
@@ -82,7 +84,7 @@ describe("integration: transactional reactions", () => {
         const totals = async () => (await pool.query<{ item_index: number; total: number }>(
             "SELECT item_index, total FROM reaction_totals ORDER BY item_index",
         )).rows;
-        return { createService, totals, handled, workerCursorsRepository, chainCursorRepository,
+        return { createService, totals, handled, handledHashes, workerCursorsRepository, chainCursorRepository,
             transactionManager, eventsRepository, transactionsRepository, block,
             cursor: () => workerCursorsRepository.get("aggregate", CHAIN_ID, streamType),
             setAction: (next: typeof action) => { action = next; },
@@ -95,9 +97,7 @@ describe("integration: transactional reactions", () => {
             let finish: () => void = () => undefined;
             const preparing = new Promise<void>((resolve) => { started = resolve; });
             const waiting = new Promise<void>((resolve) => { finish = resolve; });
-            const hashes: string[] = [];
-            const prepare = vi.fn(async (items: readonly (PipelineEvent | PipelineTransaction)[]) => {
-                hashes.push(...items.map((item) => item.blockHash));
+            const prepare = vi.fn(async () => {
                 started();
                 await waiting;
                 return undefined;
@@ -128,9 +128,9 @@ describe("integration: transactional reactions", () => {
             expect(f.handled).toEqual([]);
             expect(await f.totals()).toEqual([]);
             expect((await f.cursor())?.position.lastTransactionIndex).toBe(-1);
-            hashes.length = 0;
             await f.createService().execute();
-            expect(hashes).toEqual([replacement, replacement, replacement]);
+            expect(prepare).toHaveBeenCalledTimes(2);
+            expect(f.handledHashes).toEqual([replacement, replacement, replacement]);
             expect(f.handled).toEqual([0, 1, 2]);
         });
 

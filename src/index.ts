@@ -26,7 +26,11 @@ export type {
 } from "./workers/retention-worker.js";
 
 export type {
+    EventReactionMatch,
+    EventReactionMatcher,
     EventReactionPrepare,
+    TransactionReactionMatch,
+    TransactionReactionMatcher,
     TransactionReactionPrepare,
     EventReactionFilter,
     EventReactionHandler,

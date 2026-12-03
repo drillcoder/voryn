@@ -78,7 +78,11 @@ const transactionBlocksRepository = (
 const preparedEvent = () => EventReactionWorker.create({
     ...eventReactionOptions,
     filter: undefined,
-    prepare: async (events) => new Set(events.map((event) => event.address)),
+    prepare: async () => new Set(["0x1111111111111111111111111111111111111111"]),
+    match: (addresses) => ({
+        address: [...(addresses ?? [])],
+        topic0: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
+    }),
     handler: async (event, db, workerName, addresses) => {
         await db.query("SELECT $1, $2", [(addresses?.has(event.address) ?? false), workerName]);
     },
@@ -86,6 +90,7 @@ const preparedEvent = () => EventReactionWorker.create({
 const preparedTransaction = () => TransactionReactionWorker.create({
     ...transactionReactionOptions,
     filter: undefined,
-    prepare: async (transactions) => new Set(transactions.map((transaction) => transaction.from)),
+    prepare: async () => new Set(["0x1111111111111111111111111111111111111111"]),
+    match: (addresses) => [{ from: [...(addresses ?? [])] }, { to: [null] }],
     handler: async () => undefined,
 });

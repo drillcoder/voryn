@@ -22,6 +22,8 @@ import {
 
 type Item = PipelineEvent | PipelineTransaction;
 
+const END = 2147483647;
+
 const fixture = (streamType: StreamType, withFilter = true) => {
     const chain: ChainCursor = { chainId: 7, lastCommittedBlock: 100, lastEnqueuedBlock: 100,
         lastCommittedHash: HASH_A, reorgVersion: 0, updatedAt: new Date() };
@@ -30,11 +32,15 @@ const fixture = (streamType: StreamType, withFilter = true) => {
         reorgVersion: 0, updatedAt: new Date() };
     const order: string[] = [];
     const contexts: Set<number>[] = [];
-    const prepare = vi.fn(async (_items: readonly Item[]) => {
+    const prepare = vi.fn(async () => {
         order.push("prepare");
         const context = new Set([1]);
         contexts.push(context);
         return context;
+    });
+    const match = vi.fn((_context: Set<number> | undefined): object => {
+        order.push("match");
+        return {};
     });
     const filter = vi.fn((item: Item, context: Set<number> | undefined) => {
         order.push(`filter:${String(item.index)}`);
@@ -50,14 +56,17 @@ const fixture = (streamType: StreamType, withFilter = true) => {
         return true;
     });
     const oldest = vi.fn(async (): Promise<number | null> => null);
-    const events = vi.fn(async () => [0, 1, 2].map((index) => createPipelineEvent({
-        blockNumber: 100, index, transactionIndex: index,
-    })));
-    const transactions = vi.fn(async () => [0, 1, 2].map((index) =>
-        createPipelineTransaction({ blockNumber: 100, index })));
+    const events = vi.fn(async () => {
+        order.push("read");
+        return [0, 1, 2].map((index) => createPipelineEvent({ blockNumber: 100, index, transactionIndex: index }));
+    });
+    const transactions = vi.fn(async () => {
+        order.push("read");
+        return [0, 1, 2].map((index) => createPipelineTransaction({ blockNumber: 100, index }));
+    });
     const common = {
         config: { chainId: 7, workerName: "prepared", delayBetweenTicksMs: 1, batchSize: 3, confirmations: 0 },
-        prepare, filter: withFilter ? filter : undefined, handler,
+        prepare, match, filter: withFilter ? filter : undefined, handler,
         transactionManager,
         chainCursorRepository: { ...createNoopChainCursorRepository(), get: getChain, getForUpdate: getChain },
         blocksRepository: { ...createNoopBlocksRepository(), getOldestBlockNumber: oldest },
@@ -73,7 +82,7 @@ const fixture = (streamType: StreamType, withFilter = true) => {
     const unpreparedHandler = vi.fn(async (
         _item: Item, _db: unknown, _name: string,
     ) => undefined);
-    const unpreparedOptions = { ...common, prepare: undefined,
+    const unpreparedOptions = { ...common, prepare: undefined, match: undefined,
         filter: unpreparedFilter, handler: unpreparedHandler };
     const unpreparedService = streamType === "event"
         ? new ReactionService({ ...unpreparedOptions, streamType,
@@ -86,7 +95,7 @@ const fixture = (streamType: StreamType, withFilter = true) => {
         : new ReactionService({ ...common, streamType,
             transactionsRepository: { ...createNoopTransactionsRepository(), listAfterPosition: transactions } });
     return { unpreparedService, unpreparedFilter, unpreparedHandler, contexts, service,
-        prepare, filter, handler, getChain, advance, oldest, order, events, transactions,
+        prepare, match, filter, handler, getChain, advance, oldest, order, events, transactions,
         cursor: () => cursor, removeCursor: () => { cursor = null; } };
 };
 
@@ -107,23 +116,55 @@ for (const stream of ["event", "transaction"] as const) {
             const f = fixture(stream, withFilter);
             await f.service.execute();
             expect(f.order).toEqual(withFilter
-                ? ["prepare", "filter:0", "filter:1", "handler", "filter:2"]
-                : ["prepare", "handler", "handler", "handler"]);
-            expect(f.prepare.mock.calls[0]?.[0].map((item) => item.index)).toEqual([0, 1, 2]);
+                ? ["prepare", "match", "read", "filter:0", "filter:1", "handler", "filter:2"]
+                : ["prepare", "match", "read", "handler", "handler", "handler"]);
+            expect(f.prepare).toHaveBeenCalledWith();
             const context = f.contexts[0];
+            expect(f.match).toHaveBeenCalledWith(context);
             expect(f.filter.mock.calls.every((call) => call[1] === context)).toBe(true);
             expect(f.handler.mock.calls.every((call) => call[3] === context)).toBe(true);
             await f.service.execute();
             expect(f.contexts[1]).not.toBe(context);
         });
 
-        test(`${stream} filter=${String(withFilter)} does not prepare or recheck an empty batch`, async () => {
+        test(`${stream} filter=${String(withFilter)} prepares once before an empty batch`, async () => {
             const f = fixture(stream, withFilter);
             f.events.mockResolvedValue([]);
             f.transactions.mockResolvedValue([]);
             await f.service.execute();
+            expect(f.prepare).toHaveBeenCalledTimes(1);
+            expect(f.getChain).toHaveBeenCalledTimes(2);
+            expect(f.filter).not.toHaveBeenCalled();
+            expect(f.handler).not.toHaveBeenCalled();
+            expect(f.advance).not.toHaveBeenCalled();
+        });
+
+        test(`${stream} filter=${String(withFilter)} does not prepare without unread blocks`, async () => {
+            const f = fixture(stream, withFilter);
+            const cursor = f.cursor();
+            if (cursor === null) { throw new Error("missing cursor"); }
+            cursor.position = { lastBlockNumber: 100, lastTransactionIndex: END, lastLogIndex: END };
+            await f.service.execute();
             expect(f.prepare).not.toHaveBeenCalled();
-            expect(f.getChain).toHaveBeenCalledTimes(1);
+            expect(f.match).not.toHaveBeenCalled();
+            expect(f.order).toEqual([]);
+            expect(f.advance).not.toHaveBeenCalled();
+        });
+
+        test.each([
+            ["throws", () => { throw new Error("match failed"); }, "match failed"],
+            ["returns a promise", () => Promise.resolve({}), "Reaction match must return a condition object"],
+            ["returns a short hex value", () => (stream === "event" ? { topic0: ["0x01"] } : { selectors: ["0x01"] }),
+                "must contain 0x-prefixed"],
+        ] as const)(`${stream} filter=${String(withFilter)} stops before reading when match %s`, async (
+            _name, implementation, message,
+        ) => {
+            const f = fixture(stream, withFilter);
+            f.match.mockImplementationOnce(implementation);
+            await expect(f.service.execute()).rejects.toThrow(message);
+            expect(f.order).toEqual(["prepare"]);
+            expect(f.events).not.toHaveBeenCalled();
+            expect(f.transactions).not.toHaveBeenCalled();
             expect(f.advance).not.toHaveBeenCalled();
         });
 
@@ -134,6 +175,9 @@ for (const stream of ["event", "transaction"] as const) {
             if (failure === "throw") { f.prepare.mockImplementationOnce(() => { throw error; }); }
             else { f.prepare.mockRejectedValueOnce(error); }
             await expect(f.service.execute()).rejects.toBe(error);
+            expect(f.match).not.toHaveBeenCalled();
+            expect(f.events).not.toHaveBeenCalled();
+            expect(f.transactions).not.toHaveBeenCalled();
             expect(f.filter).not.toHaveBeenCalled();
             expect(f.handler).not.toHaveBeenCalled();
             expect(f.advance).not.toHaveBeenCalled();
@@ -156,6 +200,9 @@ for (const stream of ["event", "transaction"] as const) {
             if (state === "error") { f.getChain.mockRejectedValueOnce(new Error("chain read failed")); }
             if (state === "error") { await expect(f.service.execute()).rejects.toThrow("chain read failed"); }
             else { await f.service.execute(); }
+            expect(f.match).not.toHaveBeenCalled();
+            expect(f.events).not.toHaveBeenCalled();
+            expect(f.transactions).not.toHaveBeenCalled();
             expect(f.filter).not.toHaveBeenCalled();
             expect(f.handler).not.toHaveBeenCalled();
             expect(f.advance).not.toHaveBeenCalled();

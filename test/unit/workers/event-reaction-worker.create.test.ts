@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import type { EventReactionHandler } from "../../../src/interfaces/reaction.js";
 import type { ReactionServiceConfig } from "../../../src/services/reaction-service.js";
@@ -99,4 +99,53 @@ test.each([true, false])("event worker wires execution (filter=%s)", async (with
         batchSize: 10,
         confirmations: 0,
     });
+});
+
+test("event worker passes prepare and match to the service", async () => {
+    const listAfterPosition = vi.fn(async () => []);
+    const match = vi.fn((_context: string | undefined) => []);
+    const worker = await EventReactionWorker.create({
+        logLevel: "error",
+        chainId: 12,
+        workerName: "event-reaction",
+        delayBetweenTicksMs: 1000,
+        batchSize: 10,
+        confirmations: 0,
+        prepare: async () => "context",
+        match,
+        handler: async () => undefined,
+        overrides: {
+            blocksRepository: createNoopBlocksRepository(),
+            chainCursorRepository: {
+                ...createNoopChainCursorRepository(),
+                get: async () => ({
+                    chainId: 12,
+                    lastEnqueuedBlock: 1,
+                    lastCommittedBlock: 1,
+                    lastCommittedHash: HASH_A,
+                    reorgVersion: 0,
+                    updatedAt: new Date(),
+                }),
+            },
+            eventsRepository: { ...createNoopEventsRepository(), listAfterPosition },
+            workerCursorsRepository: {
+                ...createNoopWorkerCursorsRepository(),
+                get: async () => ({
+                    workerName: "event-reaction",
+                    chainId: 12,
+                    streamType: "event",
+                    position: { lastBlockNumber: 0, lastTransactionIndex: -1, lastLogIndex: -1 },
+                    reorgVersion: 0,
+                    updatedAt: new Date(),
+                }),
+            },
+            leaderLock,
+            transactionManager,
+        },
+    });
+
+    await invokeTick(worker);
+
+    expect(match).toHaveBeenCalledWith("context");
+    expect(listAfterPosition).not.toHaveBeenCalled();
 });

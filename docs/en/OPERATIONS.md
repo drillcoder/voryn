@@ -107,12 +107,17 @@ query parameters, authorization data, or RPC payloads.
 - `initialBlock`: optional first block to read, inclusively, when this worker has no cursor. An existing cursor takes precedence.
 - `batchSize`: maximum stream items read in one tick.
 - `confirmations`: required non-negative safe integer that controls how far this worker stays behind the latest head seen by `HeadWorker`.
-- `prepare`: optional async `(items) => Promise<TContext>` for batch data used by filter and handler.
+- `prepare`: optional async `() => Promise<TContext>`. Runs once per tick before the read when there are unread blocks;
+  its result is the context for `match`, filter and handler.
+- `match`: optional synchronous `(context) => condition | condition[]`. Conditions are applied in SQL, so items that
+  do not match are not read. Events use lists `address` and `topic0`–`topic3`; transactions use `from`, `to`
+  (`null` means contract creation) and `selectors`. A missing field means "any value", an empty list means "nothing".
 - `filter`: optional synchronous `(item) => boolean`. Checks the item without writing to the database,
   making external requests or changing external state. Omit it to accept all loaded items.
 - `handler`: async `(item, db, workerName) => Promise<void>` for an accepted item.
 
-You can use prepare and handler without a filter.
+You can use prepare and handler without match or filter. Use match to avoid reading unneeded items and filter
+for an exact check that conditions cannot express.
 Returning early from a handler still commits its cursor in a business transaction; use a filter for cheap skips.
 
 ## Scaling and Tuning
@@ -177,7 +182,11 @@ the same cursor.
 Set `initialBlock` to read from an earlier committed block when creating a new cursor. `stop()` retains the cursor;
 `destroy()` waits for the current tick, deletes the cursor, and stops the worker.
 
-Each tick reads up to `batchSize` items after the saved cursor, bounded by committed data and confirmations.
+Each tick reads up to `batchSize` items after the saved cursor that pass `match`, bounded by committed data,
+confirmations and a scanning window of 1000 blocks after the cursor block. If fewer than `batchSize` items are read
+and all of them are handled or skipped, the cursor moves to the end of the window, `(windowEnd, 2147483647, 2147483647)`,
+which means the block is fully passed. Reactions with rare matches therefore show real lag. The move needs the window
+blocks to be stored; otherwise the cursor stays on the last item, and a later tick reports `reaction_history_gap`.
 The optional synchronous filter rejects irrelevant items without handlers or business transactions. One cursor
 UPDATE saves a fully rejected batch at the end. A skipped tail is also checkpointed before a filter/handler error.
 Accepted items commit awaited queries through the supplied `db` with cursor progress in one transaction per item.
@@ -202,16 +211,22 @@ confirmations; a handler failure or restart does not repeat a gap already record
 
 The warning includes `chainId`, `workerName`, `streamType`, `previousPosition`, `fromBlock`, `toBlock`, and
 `firstAvailableBlock`. It reports unavailable block history, not a confirmed loss of specific events or transactions.
-The previous position includes indexes because part of its block may have been processed already. Blocks still being
+The previous position includes indexes because part of its block may have been processed already. `fromBlock` is the
+first unread block: for a cursor at the end of block B it is `B + 1`. Blocks still being
 fetched above the committed position do not establish a gap; an empty `voryn_blocks` table does not establish a boundary.
 Accounting for a gap updates the cursor's `updatedAt` and its progress freshness metric without processing an item.
 A process crash between the cursor commit and logging can prevent the warning from being written.
 
 ### Batch Preparation
 
-Preparation time contributes to reaction lag: the worker waits for it before processing the batch. Size `batchSize`
-for the external service's request and response limits, and bound concurrent requests inside prepare. Deduplicate
-lookup keys when multiple items need the same data.
+Preparation runs once per tick before the read and does not receive stream items. Load what `match`, filter and
+handler need for the tick, such as the current list of watched addresses. Preparation time contributes to reaction
+lag: the worker waits for it before reading. Bound concurrent requests inside prepare and keep its result small
+enough to build conditions from it on every tick.
+
+A `match` result with thousands of addresses is passed to PostgreSQL as one array parameter. Without indexes on
+`address`, `topics`, `from_address` and `to_address`, PostgreSQL still scans the stored rows of the window, but only
+matching rows are returned to the worker. Voryn stores these values in lower case.
 
 Set request timeouts and retry limits in your client. Voryn does not time out or cancel prepare; `stop()` and
 `destroy()` wait for the current tick. A hung request can therefore delay shutdown and let reaction lag grow

@@ -1,6 +1,7 @@
 import type { DbExecutor } from "./db.js";
 import type { BlockNumber, ChainId, HashHex } from "../types/chain.js";
 import type { StreamType } from "../types/pipeline.js";
+import type { EventReactionMatch, TransactionReactionMatch } from "./reaction.js";
 import type { BlockDataProgress, BlockJobStatusCounts, FailedBlockMetrics } from "./metrics.js";
 import type {
     BlockJob,
@@ -130,6 +131,7 @@ export interface TransactionsRepository {
         afterBlockNumber: BlockNumber,
         afterTransactionIndex: number,
         limit: number,
+        conditions: readonly TransactionReactionMatch[] | undefined,
         transaction?: DbExecutor
     ): Promise<PipelineTransaction[]>;
 
@@ -165,6 +167,7 @@ export interface EventsRepository {
         afterTransactionIndex: number,
         afterLogIndex: number,
         limit: number,
+        conditions: readonly EventReactionMatch[] | undefined,
         transaction?: DbExecutor
     ): Promise<PipelineEvent[]>;
 

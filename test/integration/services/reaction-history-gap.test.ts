@@ -120,6 +120,9 @@ describe("integration services: reaction history gaps", () => {
                 await f.createService().execute();
                 expect(f.warn).not.toHaveBeenCalled();
                 expect(f.handled).toEqual([]);
+                await expect(f.workerCursorsRepository.get(f.workerName, CHAIN_ID, stream)).resolves.toMatchObject({
+                    position: { lastBlockNumber: 90, lastTransactionIndex: 0, lastLogIndex: -1 },
+                });
             }
             await f.insertBlock(block100);
             await f.insertBlock(block101);

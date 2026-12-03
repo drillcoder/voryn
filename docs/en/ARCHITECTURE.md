@@ -148,13 +148,15 @@ The reaction pipeline runs user logic over data within the committed position. E
 
 - Requires a non-negative safe integer `confirmations` for each reaction worker.
 - Limits reads to `min(last_committed_block, last_enqueued_block - confirmations)`.
+- Scans at most 1000 blocks per tick: `windowEnd = min(boundary, cursorBlock + 1000)`. The limit is internal.
 - Reads stream items in repository order: events use `(block_number, transaction_index, log_index)`, transactions use `(block_number, transaction_index)`.
 - Tracks progress in `voryn_worker_cursors` with `stream_type = event` or `stream_type = transaction`.
 - The event cursor stores `last_block_number`, `last_transaction_index`, `last_log_index`.
 - The transaction cursor stores `last_block_number`, `last_transaction_index`, and the `-1` sentinel in `last_log_index`.
 - On the first run for a new `workerName`, locks `voryn_chain_cursor` and initializes the cursor with the current committed
   position and `reorg_version`.
-- Uses `blocksRepository.getOldestBlockNumber` once per tick to detect a cursor before available committed history.
+- Uses `blocksRepository.getOldestBlockNumber` before the read to detect a cursor before available committed history.
+  Comparisons use the first unread block: `B + 1` for `(B, 2147483647, 2147483647)` and `B` for other positions.
 - Rechecks a candidate gap under the chain cursor lock and saves `(firstAvailableBlock, -1, -1)` before the handler.
   After commit, logs `reaction_history_gap`; empty streams and confirmation waiting also account for gaps.
 - When supplied, calls the synchronous `filter(item): boolean` outside business transactions, in stream order.
@@ -178,20 +180,37 @@ The reaction pipeline runs user logic over data within the committed position. E
 - Advances only when the cursor version still matches. A version conflict stops the current batch; the next tick reads
   the rewound state.
 
-### Batch Preparation
+### Tick Order, Conditions and Preparation
 
-`ReactionService.execute` loads the confirmed batch and passes it to `processItems`. An empty batch returns
-before invoking prepare. For a nonempty batch, processItems awaits optional prepare and keeps its result in a local
-variable shared by that attempt's filters and handlers. The context is neither stored in PostgreSQL nor carried
-into the next tick.
+`ReactionService.execute` checks the cursor version and history gap, computes the window end and returns without
+prepare when the first unread block is above it. Otherwise it awaits optional `prepare()` without arguments,
+rereads `voryn_chain_cursor` and compares reorgVersion with the cursor's version. A missing chain cursor or a changed
+version ends the tick before `match`, the read, filters and handlers. No additional read is needed without prepare.
 
-Preparation precedes the item loop and runs outside business transactions. Its error exits before any item checkpoint;
-cursor initialization or history-gap accounting already completed by execute is not rolled back.
+Then the service calls optional synchronous `match(context)` and validates the result: a condition object or an array
+of them, known fields only, lists of 20-byte addresses, 32-byte topics or 4-byte selectors, and `null` only in `to`.
+Values are lowercased, and conditions with an empty list are dropped. An invalid result fails the tick before the read.
+If no condition is left, the stream is not read.
 
-After preparation, the service rereads `voryn_chain_cursor` and compares reorgVersion with the batch's version. A missing
-cursor or changed version ends the attempt before filters and handlers. No additional read is needed without prepare.
-This check avoids processing a batch invalidated during the external wait; it does not lock the chain for subsequent
-processing. Each cursor write uses `advanceIfVersion`, so a later version conflict rolls back the accepted item's
+Repositories turn conditions into SQL before `LIMIT`. For events, a condition becomes
+`address = ANY($n) AND topics[N + 1] = ANY($m) ...` for the given fields; for transactions, `from_address = ANY(..)`,
+`to_address = ANY(..)` with `OR to_address IS NULL` when the list contains `null`, and
+`lower(left(data, 10)) = ANY(..)`. Conditions are joined with OR, and each list is one array parameter.
+`listAfterPosition` of custom `EventsRepository` and `TransactionsRepository` implementations receives the normalized
+conditions before `transaction`: `undefined` means no conditions, and an empty array means no items.
+
+The context lives in a local variable shared by that tick's `match`, filters and handlers. It is neither stored in
+PostgreSQL nor carried into the next tick. Preparation runs outside business transactions; its error exits before
+any checkpoint, while cursor initialization or history-gap accounting already completed is not rolled back.
+
+When the read returns fewer than `batchSize` items and all of them are handled or skipped, the service rereads the
+oldest stored block. If it is not above the first unread block of the scanned range, the cursor moves to
+`(windowEnd, 2147483647, 2147483647)` with `advanceIfVersion`; this one write replaces the skipped-tail checkpoint.
+Otherwise the skipped tail is saved as usual. A full batch keeps the position of its last handled or skipped item.
+Reorg rewinds a cursor at the end of a block like any other position, to `(rollbackFrom, -1, -1)`.
+
+The version check after preparation avoids processing a tick invalidated during the external wait; it does not lock
+the chain. Each cursor write uses `advanceIfVersion`, so a later version conflict rolls back the accepted item's
 SQL writes and stops the batch.
 
 ## Operational Tools

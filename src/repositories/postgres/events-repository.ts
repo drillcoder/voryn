@@ -1,7 +1,9 @@
 import { asAddress, asHash32, asHexData } from "../../utils/hex.js";
 import { parsePgInt } from "../../postgres/pg-parsers.js";
 import { dropTablePartitionsThrough, ensureTablePartitions, listTablePartitionRanges } from "./partitions.js";
+import { buildEventConditionsSql } from "./stream-conditions.js";
 import type { EventsRepository } from "../../interfaces/repositories.js";
+import type { EventReactionMatch } from "../../interfaces/reaction.js";
 import type { PartitionRange, PipelineEvent } from "../../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../../types/chain.js";
 import type { DbExecutor } from "../../interfaces/db.js";
@@ -33,14 +35,26 @@ export class PostgresEventsRepository implements EventsRepository {
         afterTransactionIndex: number,
         afterLogIndex: number,
         limit: number,
+        conditions: readonly EventReactionMatch[] | undefined,
         transaction?: DbExecutor,
     ): Promise<PipelineEvent[]> {
         const safeLimit = Math.max(0, Math.floor(limit));
-        if (safeLimit === 0) {
+        if (safeLimit === 0 || conditions?.length === 0) {
             return [];
         }
 
         const executor = transaction ?? this.pool;
+        const params: unknown[] = [
+            chainId,
+            maxBlockNumber,
+            afterBlockNumber,
+            afterTransactionIndex,
+            afterLogIndex,
+            safeLimit,
+        ];
+        const conditionsSql = conditions === undefined
+            ? ""
+            : `\n               AND (${buildEventConditionsSql(conditions, params)})`;
         const result = await executor.query<EventRow>(
             `SELECT
                  chain_id,
@@ -56,10 +70,10 @@ export class PostgresEventsRepository implements EventsRepository {
              WHERE chain_id = $1
                AND block_number <= $2
                AND block_number >= $3
-               AND (block_number, transaction_index, log_index) > ($3, $4, $5)
+               AND (block_number, transaction_index, log_index) > ($3, $4, $5)${conditionsSql}
              ORDER BY block_number, transaction_index, log_index
              LIMIT $6`,
-            [chainId, maxBlockNumber, afterBlockNumber, afterTransactionIndex, afterLogIndex, safeLimit],
+            params,
         );
 
         return result.rows.map(mapEvent);
@@ -184,8 +198,8 @@ function buildEventInsertRowParams(log: PipelineEvent): readonly unknown[] {
         log.transactionIndex,
         log.transactionHash,
         log.index,
-        log.address,
-        log.topics,
+        log.address.toLowerCase(),
+        log.topics.map((topic) => topic.toLowerCase()),
         log.data,
     ];
 }

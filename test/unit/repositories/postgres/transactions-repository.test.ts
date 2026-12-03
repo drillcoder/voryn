@@ -17,7 +17,7 @@ test("listAfterPosition returns empty result when limit is zero", async () => {
     const query = vi.fn();
     const repository = new PostgresTransactionsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 0)).resolves.toEqual([]);
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 0, undefined)).resolves.toEqual([]);
     expect(query).not.toHaveBeenCalled();
 });
 
@@ -38,7 +38,7 @@ test("listAfterPosition maps transaction rows", async () => {
     }));
     const repository = new PostgresTransactionsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 10)).resolves.toMatchObject([
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 10, undefined)).resolves.toMatchObject([
         {
             chainId: 1,
             blockNumber: 10,
@@ -77,7 +77,7 @@ test("listAfterPosition maps transaction recipient address", async () => {
     }));
     const repository = new PostgresTransactionsRepository(createExecutor(query));
 
-    await expect(repository.listAfterPosition(1, 10, 9, 0, 10)).resolves.toEqual([
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 10, undefined)).resolves.toEqual([
         {
             chainId: 1,
             blockNumber: 10,
@@ -208,4 +208,49 @@ test("dropPartitionsThrough drops voryn_transactions partitions in the transacti
     await expect(repository.dropPartitionsThrough(1, 999, transaction.executor)).resolves.toBe(1);
     expect(pool.sql).toEqual([]);
     expect(transaction.sql).toContain("DROP TABLE \"voryn_transactions_c1_b0\"");
+});
+
+test("insertMany lowercases sender and recipient addresses only", async () => {
+    const query = vi.fn(async () => ({ rows: [], rowCount: 1 }));
+    const repository = new PostgresTransactionsRepository(createExecutor(query));
+    const checksum = asAddress("0x90661cE00457cDDFb0d2396E619FeC80cBEF2B2f");
+    const upperData = asHexData("0xABCDEF01");
+
+    await repository.insertMany([{
+        chainId: 1, blockNumber: 10, blockHash: HASH_A, index: 0, hash: TX_HASH,
+        from: checksum, to: checksum, value: "1", data: upperData,
+    }]);
+
+    const calls = query.mock.calls as unknown as Array<[string, readonly unknown[] | undefined]>;
+    expect(calls[0]?.[1]).toEqual([
+        1, 10, HASH_A, 0, TX_HASH, checksum.toLowerCase(), checksum.toLowerCase(), "1", upperData,
+    ]);
+});
+
+test("listAfterPosition appends transaction conditions as array params", async () => {
+    const query = vi.fn(async () => ({ rows: [], rowCount: 0 }));
+    const repository = new PostgresTransactionsRepository(createExecutor(query));
+
+    await repository.listAfterPosition(1, 10, 9, 0, 10, [
+        { from: [FROM], to: [FROM, null], selectors: ["0xa9059cbb"] },
+        { to: [null] },
+        { to: [FROM] },
+        {},
+    ]);
+
+    const calls = query.mock.calls as unknown as Array<[string, readonly unknown[] | undefined]>;
+    expect(calls[0]?.[0]).toContain(
+        "AND ((from_address = ANY($6::text[]) AND (to_address = ANY($7::text[]) OR to_address IS NULL)"
+        + " AND lower(left(data, 10)) = ANY($8::text[])) OR ((to_address IS NULL))"
+        + " OR ((to_address = ANY($9::text[]))) OR TRUE)",
+    );
+    expect(calls[0]?.[1]).toEqual([1, 10, 9, 0, 10, [FROM], [FROM], ["0xa9059cbb"], [FROM]]);
+});
+
+test("listAfterPosition skips the query for empty transaction conditions", async () => {
+    const query = vi.fn();
+    const repository = new PostgresTransactionsRepository(createExecutor(query));
+
+    await expect(repository.listAfterPosition(1, 10, 9, 0, 10, [])).resolves.toEqual([]);
+    expect(query).not.toHaveBeenCalled();
 });

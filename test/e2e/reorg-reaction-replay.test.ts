@@ -154,6 +154,9 @@ describe("e2e reaction replay after reorg", () => {
             replacementReactionWorker = await createReactionWorker(31_000_103n);
             await replacementReactionWorker.start();
             await waitFor(() => Promise.resolve(handledHashes.length === 2));
+            await waitFor(async () => (
+                await workerCursorsRepository.get("reorg-replay", CHAIN_ID, "transaction")
+            )?.position.lastTransactionIndex === 2147483647);
 
             expect(handledHashes).toEqual([
                 oldBlock.transactions[0]?.hash,
@@ -162,7 +165,7 @@ describe("e2e reaction replay after reorg", () => {
             await expect(
                 workerCursorsRepository.get("reorg-replay", CHAIN_ID, "transaction"),
             ).resolves.toMatchObject({
-                position: { lastBlockNumber: 10, lastTransactionIndex: 0, lastLogIndex: -1 },
+                position: { lastBlockNumber: 10, lastTransactionIndex: 2147483647, lastLogIndex: 2147483647 },
                 reorgVersion: 1,
             });
         } finally {

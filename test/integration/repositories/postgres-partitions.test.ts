@@ -136,7 +136,12 @@ describe("integration repositories: postgres partitions", () => {
         ]);
     });
 
-    test("stream reads skip partitions below the read position", async () => {
+    test.each([
+        ["without conditions", undefined, undefined],
+        ["with conditions", [{ address: ["0x" + "c".repeat(40)] }], [{ to: ["0x" + "b".repeat(40), null] }]],
+    ] as const)("stream reads skip partitions below the read position %s", async (
+        _name, eventConditions, transactionConditions,
+    ) => {
         await ensureCovered(CHAIN_ID, 0, 2999);
         for (const blockNumber of [500, 1500, 2100, 2200]) {
             const block = buildFetchedBlock(blockNumber, hashFromNumber(blockNumber - 1));
@@ -153,9 +158,9 @@ describe("integration repositories: postgres partitions", () => {
         };
 
         const events = await new PostgresEventsRepository(capturingExecutor)
-            .listAfterPosition(CHAIN_ID, 2999, 2100, 0, 0, 10);
+            .listAfterPosition(CHAIN_ID, 2999, 2100, 0, 0, 10, eventConditions);
         const transactions = await new PostgresTransactionsRepository(capturingExecutor)
-            .listAfterPosition(CHAIN_ID, 2999, 2100, 0, 10);
+            .listAfterPosition(CHAIN_ID, 2999, 2100, 0, 10, transactionConditions);
 
         expect(events.map((event) => event.blockNumber)).toEqual([2200]);
         expect(transactions.map((transaction) => transaction.blockNumber)).toEqual([2200]);

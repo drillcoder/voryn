@@ -276,6 +276,43 @@ test("pipeline metrics service clamps future freshness and reaction timestamps t
     ]);
 });
 
+test("pipeline metrics service counts a cursor at the end of a block as that block", async () => {
+    const service = new PipelineMetricsService(
+        { chainIds: [1] },
+        createSource(125),
+        createChainCursorRepository({
+            chainId: 1,
+            lastEnqueuedBlock: 125,
+            lastCommittedBlock: 125,
+            lastCommittedHash: HASH,
+            reorgVersion: 0,
+            updatedAt: new Date("2026-01-01T00:00:20.000Z"),
+        }),
+        createBlockJobsRepository(createEmptyBlockStatusCounts()),
+        createBlocksRepository({ progress: null, blockTimestamps: { 120: 1200, 125: 1250 } }),
+        createWorkerCursorsRepository([
+            {
+                workerName: "event-worker",
+                chainId: 1,
+                streamType: "event",
+                position: {
+                    lastBlockNumber: 120,
+                    lastTransactionIndex: 2147483647,
+                    lastLogIndex: 2147483647,
+                },
+                reorgVersion: 0,
+                updatedAt: new Date("2026-01-01T00:00:20.000Z"),
+            },
+        ]),
+    );
+
+    const [chainMetrics] = (await service.get()).chains;
+
+    expect(chainMetrics.reactions).toEqual([
+        expect.objectContaining({ workerName: "event-worker", lagBlocks: 5 }),
+    ]);
+});
+
 function createSource(latestBlock: number, latestBlockTimestamp = latestBlock * 10): BlockSource {
     return {
         getLatestBlockNumber: async () => latestBlock,

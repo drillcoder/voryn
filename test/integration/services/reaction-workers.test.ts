@@ -26,6 +26,7 @@ import type { IsolatedDbContext } from "../helpers/test-db.js";
 import { createIsolatedDbContext, getRequiredDatabaseUrl } from "../helpers/test-db.js";
 
 const DATABASE_URL = getRequiredDatabaseUrl();
+const END = 2147483647;
 
 describe("integration services: reaction", () => {
     let db: IsolatedDbContext;
@@ -229,5 +230,121 @@ describe("integration services: reaction", () => {
             position: { lastBlockNumber: 501, lastTransactionIndex: 0, lastLogIndex: -1 },
             reorgVersion: 1,
         });
+    });
+    const matchFixture = async () => {
+        const chainCursorRepository = new PostgresChainCursorRepository(db.pool);
+        const blocksRepository = new PostgresBlocksRepository(db.pool);
+        const transactionsRepository = new PostgresTransactionsRepository(db.pool);
+        const eventsRepository = new PostgresEventsRepository(db.pool);
+        const workerCursorsRepository = new PostgresWorkerCursorsRepository(db.pool);
+        const transactionManager = new PostgresTransactionManager(db.pool);
+        const block = buildFetchedBlock(500, hashFromNumber(499), 3);
+        await chainCursorRepository.insert({ chainId: CHAIN_ID, lastEnqueuedBlock: 500, lastCommittedBlock: 500,
+            lastCommittedHash: block.block.hash, reorgVersion: 0 });
+        for (const blockNumber of [499, 500]) {
+            await blocksRepository.insert({ chainId: CHAIN_ID, blockNumber, blockHash: hashFromNumber(blockNumber),
+                parentHash: hashFromNumber(blockNumber - 1), blockTimestamp: blockNumber, fetchedAt: new Date() });
+        }
+        await eventsRepository.insertMany(block.logs.map((log, index) => ({
+            ...log, topics: [hashFromNumber(index === 1 ? 7 : 8)],
+        })));
+        await transactionsRepository.insertMany(block.transactions.map((transaction, index) => ({
+            ...transaction, to: index === 2 ? null : transaction.to,
+        })));
+        for (const [workerName, streamType] of [
+            [REACTION_WORKER_EVENT, "event"], [REACTION_WORKER_TRANSACTION, "transaction"],
+        ] as const) {
+            await workerCursorsRepository.insert(
+                workerName,
+                CHAIN_ID,
+                streamType,
+                { lastBlockNumber: 499, lastTransactionIndex: -1, lastLogIndex: -1 },
+                0,
+            );
+        }
+        const handledEvents: number[] = [];
+        const handledTransactions: number[] = [];
+        const common = {
+            blocksRepository, chainCursorRepository, workerCursorsRepository, transactionManager,
+        };
+        const config = (workerName: string) => ({
+            chainId: CHAIN_ID, delayBetweenTicksMs: 1, workerName, batchSize: 10, confirmations: 0,
+        });
+        const createEventService = (match: (topic: string | undefined) => object) => new ReactionService({
+            ...common,
+            config: config(REACTION_WORKER_EVENT),
+            streamType: "event",
+            eventsRepository,
+            prepare: async () => hashFromNumber(7),
+            match,
+            handler: async (event, _db, _name, topic) => {
+                expect(topic).toBe(hashFromNumber(7));
+                handledEvents.push(event.index);
+            },
+        });
+        const createTransactionService = (match: () => object) => new ReactionService({
+            ...common,
+            config: config(REACTION_WORKER_TRANSACTION),
+            streamType: "transaction",
+            transactionsRepository,
+            match,
+            handler: async (transaction) => { handledTransactions.push(transaction.index); },
+        });
+        const cursor = (workerName: string, streamType: "event" | "transaction") => (
+            workerCursorsRepository.get(workerName, CHAIN_ID, streamType)
+        );
+        return {
+            chainCursorRepository, workerCursorsRepository, transactionManager, block,
+            createEventService, createTransactionService, handledEvents, handledTransactions, cursor,
+        };
+    };
+
+    test("reactions with match receive only matching items and move to the window end", async () => {
+        const f = await matchFixture();
+
+        await f.createEventService((topic) => ({ topic0: topic === undefined ? [] : [topic] })).execute();
+        await f.createTransactionService(() => ({ to: [null] })).execute();
+
+        expect(f.handledEvents).toEqual([1]);
+        expect(f.handledTransactions).toEqual([2]);
+        await expect(f.cursor(REACTION_WORKER_EVENT, "event")).resolves.toMatchObject({
+            position: { lastBlockNumber: 500, lastTransactionIndex: END, lastLogIndex: END },
+        });
+        await expect(f.cursor(REACTION_WORKER_TRANSACTION, "transaction")).resolves.toMatchObject({
+            position: { lastBlockNumber: 500, lastTransactionIndex: END, lastLogIndex: END },
+        });
+    });
+
+    test("empty conditions move cursors to the window end and reorg rewinds them", async () => {
+        const f = await matchFixture();
+
+        await f.createEventService(() => []).execute();
+        await f.createTransactionService(() => ({ from: [] })).execute();
+
+        expect(f.handledEvents).toEqual([]);
+        expect(f.handledTransactions).toEqual([]);
+        await expect(f.cursor(REACTION_WORKER_EVENT, "event")).resolves.toMatchObject({
+            position: { lastBlockNumber: 500, lastTransactionIndex: END, lastLogIndex: END },
+        });
+
+        await f.transactionManager.run(async (transaction) => {
+            const version = await f.chainCursorRepository.setPositionsAndIncrementReorgVersion(
+                CHAIN_ID, 499, hashFromNumber(499), 499, transaction,
+            );
+            await f.workerCursorsRepository.rewindForReorg(CHAIN_ID, 500, version, transaction);
+        });
+        await f.chainCursorRepository.setPositions(CHAIN_ID, 500, f.block.block.hash, 500);
+
+        await expect(f.cursor(REACTION_WORKER_EVENT, "event")).resolves.toMatchObject({
+            position: { lastBlockNumber: 500, lastTransactionIndex: -1, lastLogIndex: -1 }, reorgVersion: 1,
+        });
+        await expect(f.cursor(REACTION_WORKER_TRANSACTION, "transaction")).resolves.toMatchObject({
+            position: { lastBlockNumber: 500, lastTransactionIndex: -1, lastLogIndex: -1 }, reorgVersion: 1,
+        });
+        await f.createEventService(() => ({})).execute();
+        await f.createTransactionService(() => [{ to: [null] }, { from: [f.block.transactions[0]?.from ?? ""] }])
+            .execute();
+        expect(f.handledEvents).toEqual([0, 1, 2]);
+        expect(f.handledTransactions).toEqual([0, 1, 2]);
     });
 });

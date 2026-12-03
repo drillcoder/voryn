@@ -1,7 +1,9 @@
 import { asAddress, asHash32, asHexData } from "../../utils/hex.js";
 import { parsePgInt } from "../../postgres/pg-parsers.js";
 import { dropTablePartitionsThrough, ensureTablePartitions, listTablePartitionRanges } from "./partitions.js";
+import { buildTransactionConditionsSql } from "./stream-conditions.js";
 import type { TransactionsRepository } from "../../interfaces/repositories.js";
+import type { TransactionReactionMatch } from "../../interfaces/reaction.js";
 import type { PartitionRange, PipelineTransaction } from "../../interfaces/pipeline.js";
 import type { BlockNumber, ChainId } from "../../types/chain.js";
 import type { DbExecutor } from "../../interfaces/db.js";
@@ -32,14 +34,19 @@ export class PostgresTransactionsRepository implements TransactionsRepository {
         afterBlockNumber: BlockNumber,
         afterTransactionIndex: number,
         limit: number,
+        conditions: readonly TransactionReactionMatch[] | undefined,
         transaction?: DbExecutor,
     ): Promise<PipelineTransaction[]> {
         const safeLimit = Math.max(0, Math.floor(limit));
-        if (safeLimit === 0) {
+        if (safeLimit === 0 || conditions?.length === 0) {
             return [];
         }
 
         const executor = transaction ?? this.pool;
+        const params: unknown[] = [chainId, maxBlockNumber, afterBlockNumber, afterTransactionIndex, safeLimit];
+        const conditionsSql = conditions === undefined
+            ? ""
+            : `\n               AND (${buildTransactionConditionsSql(conditions, params)})`;
         const result = await executor.query<TransactionRow>(
             `SELECT
                  chain_id,
@@ -55,10 +62,10 @@ export class PostgresTransactionsRepository implements TransactionsRepository {
              WHERE chain_id = $1
                AND block_number <= $2
                AND block_number >= $3
-               AND (block_number, transaction_index) > ($3, $4)
+               AND (block_number, transaction_index) > ($3, $4)${conditionsSql}
              ORDER BY block_number, transaction_index
              LIMIT $5`,
-            [chainId, maxBlockNumber, afterBlockNumber, afterTransactionIndex, safeLimit],
+            params,
         );
 
         return result.rows.map(mapTransaction);
@@ -181,8 +188,8 @@ function buildTransactionInsertRowParams(transaction: PipelineTransaction): read
         transaction.blockHash,
         transaction.index,
         transaction.hash,
-        transaction.from,
-        transaction.to,
+        transaction.from.toLowerCase(),
+        transaction.to === null ? null : transaction.to.toLowerCase(),
         transaction.value,
         transaction.data,
     ];

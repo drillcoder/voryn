@@ -15,8 +15,12 @@ import {
     transactionManager,
 } from "../helpers/pipeline-test-helpers.js";
 
+const END = 2147483647;
 const position = (block: number): WorkerCursorPosition => ({
     lastBlockNumber: block, lastTransactionIndex: -1, lastLogIndex: -1,
+});
+const endOf = (block: number): WorkerCursorPosition => ({
+    lastBlockNumber: block, lastTransactionIndex: END, lastLogIndex: END,
 });
 
 const fixture = (streamType: StreamType = "event") => {
@@ -85,6 +89,9 @@ const fixture = (streamType: StreamType = "event") => {
         setChain: (value: ChainCursor | null) => { chain = value; },
         getChain: () => chain,
         setCursor: (value: WorkerCursor | null) => { cursor = value; },
+        setCursorPosition: (next: WorkerCursorPosition) => {
+            if (cursor !== null) { cursor = { ...cursor, position: next }; }
+        },
         getCursorState: () => cursor,
     };
 };
@@ -94,7 +101,7 @@ for (const stream of ["event", "transaction"] as const) {
         const f = fixture(stream);
         const previousPosition = f.getCursorState()?.position;
         await f.createService().execute();
-        expect(f.order).toEqual(["save", "commit", "warn", "handler", "save", "commit"]);
+        expect(f.order).toEqual(["save", "commit", "warn", "handler", "save", "commit", "save"]);
         expect(f.advanceIfVersion.mock.calls[0]?.[3]).toEqual(position(100));
         expect(f.warn).toHaveBeenCalledWith("reaction_history_gap", {
             chainId: 7, workerName: "gap-test", streamType: stream, previousPosition,
@@ -103,10 +110,11 @@ for (const stream of ["event", "transaction"] as const) {
         expect(f.getOldestBlockNumber).toHaveBeenNthCalledWith(1, 7);
         expect(f.getOldestBlockNumber).toHaveBeenNthCalledWith(2, 7, expect.any(Object));
         if (stream === "event") {
-            expect(f.eventList).toHaveBeenCalledWith(7, 101, 100, -1, -1, 10);
+            expect(f.eventList).toHaveBeenCalledWith(7, 101, 100, -1, -1, 10, undefined);
         } else {
-            expect(f.transactionList).toHaveBeenCalledWith(7, 101, 100, -1, 10);
+            expect(f.transactionList).toHaveBeenCalledWith(7, 101, 100, -1, 10, undefined);
         }
+        expect(f.getCursorState()?.position).toEqual(endOf(101));
     });
 
     test(`${stream} retries a failed first item after restart without repeating the gap`, async () => {
@@ -126,12 +134,18 @@ for (const stream of ["event", "transaction"] as const) {
         const service = f.createService();
         await service.execute();
         await service.execute();
-        expect(f.getCursorState()?.position).toEqual(position(100));
+        expect(f.getCursorState()?.position).toEqual(endOf(101));
+        expect(f.advanceIfVersion).toHaveBeenCalledTimes(2);
         expect(f.warn).toHaveBeenCalledTimes(1);
-        f.setOldest(101);
+        const chain = f.getChain();
+        if (chain !== null) { f.setChain({ ...chain, lastCommittedBlock: 110, lastEnqueuedBlock: 110 }); }
+        f.setOldest(105);
         await service.execute();
-        expect(f.getCursorState()?.position).toEqual(position(101));
+        expect(f.advanceIfVersion.mock.calls[2]?.[3]).toEqual(position(105));
+        expect(f.getCursorState()?.position).toEqual(endOf(110));
         expect(f.warn).toHaveBeenCalledTimes(2);
+        expect(f.warn).toHaveBeenLastCalledWith("reaction_history_gap",
+            expect.objectContaining({ fromBlock: 102, toBlock: 104, firstAvailableBlock: 105 }));
         expect(f.handler).not.toHaveBeenCalled();
     });
 
@@ -141,7 +155,8 @@ for (const stream of ["event", "transaction"] as const) {
         f.eventList.mockResolvedValue([]);
         f.transactionList.mockResolvedValue([]);
         await f.createService().execute();
-        expect(f.advanceIfVersion).not.toHaveBeenCalled();
+        expect(f.advanceIfVersion).toHaveBeenCalledTimes(oldest === 90 ? 1 : 0);
+        expect(f.getCursorState()?.position.lastBlockNumber).toBe(oldest === 90 ? 101 : 90);
         expect(f.getForUpdate).not.toHaveBeenCalled();
         expect(f.warn).not.toHaveBeenCalled();
     });
@@ -231,7 +246,8 @@ for (const stream of ["event", "transaction"] as const) {
         f.eventList.mockResolvedValue([]);
         f.transactionList.mockResolvedValue([]);
         await f.createService().execute();
-        expect(f.getCursorState()?.position).toEqual(position(101));
+        expect(f.advanceIfVersion.mock.calls[0]?.[3]).toEqual(position(101));
+        expect(f.getCursorState()?.position).toEqual(endOf(101));
         expect(f.warn).toHaveBeenCalledWith("reaction_history_gap",
             expect.objectContaining({ fromBlock: 99, toBlock: 100 }));
     });
@@ -244,9 +260,47 @@ for (const stream of ["event", "transaction"] as const) {
         f.eventList.mockResolvedValue([]);
         f.transactionList.mockResolvedValue([]);
         await f.createService().execute();
-        expect(f.getCursorState()?.position).toEqual(position(100));
+        expect(f.advanceIfVersion.mock.calls[0]?.[3]).toEqual(position(100));
+        expect(f.getCursorState()?.position).toEqual(endOf(101));
         expect(f.warn).toHaveBeenCalledWith("reaction_history_gap", expect.objectContaining({ fromBlock: 80 }));
     });
+
+    test(`${stream} does not report a gap when retention removed only the passed block`, async () => {
+        const f = fixture(stream);
+        f.setChain({ ...gapChain(), lastCommittedBlock: 125, lastEnqueuedBlock: 125 });
+        f.setCursorPosition(endOf(120));
+        f.setOldest(121);
+        f.eventList.mockResolvedValue([]);
+        f.transactionList.mockResolvedValue([]);
+        await f.createService().execute();
+        expect(f.getForUpdate).not.toHaveBeenCalled();
+        expect(f.warn).not.toHaveBeenCalled();
+        expect(f.getCursorState()?.position).toEqual(endOf(125));
+    });
+
+    test.each([
+        ["after a passed block", endOf(120), 130, 121],
+        ["inside a block", { lastBlockNumber: 120, lastTransactionIndex: 5, lastLogIndex: 3 }, 121, 120],
+    ] as const)(`${stream} reports a gap %s from the first unread block`, async (_name, start, oldest, fromBlock) => {
+        const f = fixture(stream);
+        f.setChain({ ...gapChain(), lastCommittedBlock: 135, lastEnqueuedBlock: 135 });
+        f.setCursorPosition(start);
+        f.setOldest(oldest);
+        f.eventList.mockResolvedValue([]);
+        f.transactionList.mockResolvedValue([]);
+        await f.createService().execute();
+        expect(f.advanceIfVersion.mock.calls[0]?.[3]).toEqual(position(oldest));
+        expect(f.warn).toHaveBeenCalledWith("reaction_history_gap", expect.objectContaining({
+            previousPosition: start, fromBlock, toBlock: oldest - 1, firstAvailableBlock: oldest,
+        }));
+    });
+}
+
+function gapChain(): ChainCursor {
+    return {
+        chainId: 7, lastCommittedBlock: 101, lastEnqueuedBlock: 101,
+        lastCommittedHash: HASH_A, reorgVersion: 0, updatedAt: new Date(),
+    };
 }
 
 test("gap warning clamps the unavailable prefix at genesis", async () => {
