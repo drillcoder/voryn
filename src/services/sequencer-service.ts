@@ -323,7 +323,7 @@ export class SequencerService {
                 this.source.getBlock(cursor.chainId, blockNumber),
             ]);
 
-            if (pipelineBlock !== null && pipelineBlock.blockHash === sourceBlock.hash) {
+            if (pipelineBlock?.blockHash === sourceBlock.hash) {
                 this.logger.debug("sequencer_common_ancestor_found", {
                     chainId: cursor.chainId,
                     ancestorBlock: blockNumber,
