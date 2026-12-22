@@ -1,3 +1,9 @@
+## [1.8.0](https://github.com/drillcoder/voryn/compare/v1.7.0...v1.8.0) (2026-12-22)
+
+### Features
+
+* **rpc:** read the latest block from all ready endpoints ([60fdfea](https://github.com/drillcoder/voryn/commit/60fdfea814b05604a7ed8e9c8d7733cf4f520d99))
+
 ## [1.7.0](https://github.com/drillcoder/voryn/compare/v1.6.1...v1.7.0) (2026-12-03)
 
 ### Features
