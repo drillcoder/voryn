@@ -75,10 +75,10 @@ test.each<FailureMode>([
     });
 
     try {
-        await expect(source.getLatestBlockNumber(1)).resolves.toBe(42);
+        await expect(source.getBlock(1, 42)).resolves.toMatchObject({ number: 42, hash: blockHash });
         expect(failing.requests).toContain("eth_chainId");
         expect(healthy.requests).toContain("eth_chainId");
-        expect(healthy.requests).toContain("eth_blockNumber");
+        expect(healthy.requests).toContain("eth_getBlockByNumber");
     } finally {
         await source.close();
         await Promise.all([failing.close(), healthy.close()]);
@@ -191,19 +191,7 @@ async function handleBlockDataRequest(
             writeRpcResult(response, rpcRequest.id, "0x1");
             return;
         case "eth_getBlockByNumber":
-            writeRpcResult(response, rpcRequest.id, {
-                number: "0x9",
-                hash: blockHash,
-                parentHash: `0x${"b".repeat(64)}`,
-                timestamp: "0x1",
-                nonce: "0x0000000000000000",
-                difficulty: "0x0",
-                gasLimit: "0x1c9c380",
-                gasUsed: "0x0",
-                miner: `0x${"0".repeat(40)}`,
-                extraData: "0x",
-                transactions,
-            });
+            writeRpcResult(response, rpcRequest.id, createRpcBlock("0x9", transactions));
             return;
         case "eth_getLogs":
             logFilters.push(...(rpcRequest.params ?? []));
@@ -252,7 +240,11 @@ async function handleRequest(
     if (mode === "timeout") {
         setTimeout(() => {
             if (!response.destroyed) {
-                writeRpcResult(response, rpcRequest.id, rpcRequest.method === "eth_chainId" ? "0x1" : "0x2a");
+                writeRpcResult(
+                    response,
+                    rpcRequest.id,
+                    rpcRequest.method === "eth_chainId" ? "0x1" : createRpcBlock("0x2a"),
+                );
             }
         }, 200);
         return;
@@ -275,7 +267,23 @@ async function handleRequest(
         return;
     }
 
-    writeRpcResult(response, rpcRequest.id, "0x2a");
+    writeRpcResult(response, rpcRequest.id, createRpcBlock("0x2a"));
+}
+
+function createRpcBlock(number: string, transactions: readonly unknown[] = []): Record<string, unknown> {
+    return {
+        number,
+        hash: blockHash,
+        parentHash: `0x${"b".repeat(64)}`,
+        timestamp: "0x1",
+        nonce: "0x0000000000000000",
+        difficulty: "0x0",
+        gasLimit: "0x1c9c380",
+        gasUsed: "0x0",
+        miner: `0x${"0".repeat(40)}`,
+        extraData: "0x",
+        transactions,
+    };
 }
 
 async function readRequestBody(request: IncomingMessage): Promise<string> {

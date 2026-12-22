@@ -75,7 +75,7 @@ Voryn — каркас индексатора для EVM-сетей.
 
 Следит за высотой сети и ставит в очередь блоки, которые должны быть загружены. Он обновляет границу поставленных задач в `voryn_chain_cursor.last_enqueued_block`.
 
-- Получает `latest` из `BlockSource`.
+- Получает `latest` из `BlockSource`. При нескольких RPC URL это наибольший корректный блок среди готовых endpoint.
 - Считает нижнюю границу доступной глубины: `floorBlock = max(0, latest - depthBlocks + 1)`.
 - Если курсора нет, инициализирует `voryn_chain_cursor` и завершает тик без добавления заданий в очередь:
   - без `initialBlock` устанавливает обе позиции блоков в `latest`, а committed-хеш — в хеш этого блока,
@@ -216,7 +216,7 @@ prepare, если первый непрочитанный блок выше не
 
 ### `PipelineMetrics`
 
-- Читает `latestBlock` из `BlockSource`.
+- Читает `latestBlock` из `BlockSource` по тому же правилу выбора, что и `HeadWorker`.
 - Возвращает lag стадий `head`, `fetch`, `sequencer`.
 - Показывает свежесть cursor/fetch, счетчики `voryn_block_jobs`, список failed-блоков и lag reaction-воркеров по позициям.
 - Собирает все настроенные сети в один snapshot и один Prometheus document.

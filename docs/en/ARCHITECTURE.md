@@ -76,7 +76,7 @@ The block processing pipeline consists of `HeadWorker`, `FetchService`, `Sequenc
 
 `HeadWorker` tracks network height and enqueues blocks that should be fetched. It updates the queued boundary in `voryn_chain_cursor.last_enqueued_block`.
 
-- Reads `latest` from `BlockSource`.
+- Reads `latest` from `BlockSource`. With several RPC URLs, this is the highest valid block among ready endpoints.
 - Computes the lower available-depth boundary: `floorBlock = max(0, latest - depthBlocks + 1)`.
 - When no cursor exists, initializes `voryn_chain_cursor` and finishes the tick without enqueuing jobs:
   - without `initialBlock`, sets both block positions to `latest` and the committed hash to that block's hash,
@@ -217,7 +217,7 @@ SQL writes and stops the batch.
 
 ### `PipelineMetrics`
 
-- Reads `latestBlock` from `BlockSource`.
+- Reads `latestBlock` from `BlockSource` using the same selection rule as `HeadWorker`.
 - Returns lag for the `head`, `fetch`, and `sequencer` stages.
 - Shows cursor/fetch freshness, `voryn_block_jobs` counters, failed blocks, and reaction worker lag by position.
 - Collects all configured chains into one snapshot and one Prometheus document.

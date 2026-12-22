@@ -400,8 +400,11 @@ Examples:
 ## RPC block source
 
 The RPC branch of `sourceConfig` makes Voryn create and own an internal RPC-pool-backed `BlockSource`. The pool pins every
-block-source operation to one endpoint. Eligible transport or endpoint-data failures retry the whole operation on
-another endpoint. Fetch job retries are a separate pipeline-level recovery mechanism.
+block-source operation to one endpoint, except reading the latest block. Eligible transport or endpoint-data failures
+retry the whole operation on another endpoint. Fetch job retries are a separate pipeline-level recovery mechanism.
+
+With several `rpcUrls`, `HeadWorker` and `PipelineMetrics` request the latest block from every ready endpoint and use the
+valid block with the highest number. A lagging endpoint does not hide new blocks.
 
 The internal adapter validates hashes, addresses, `data` fields, transaction indexes, and block number consistency.
 To use another data source, implement the public `BlockSource` interface. For direct RPC pool access, use

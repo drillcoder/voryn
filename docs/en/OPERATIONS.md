@@ -73,6 +73,12 @@ The RPC pool retries an eligible operation from the beginning on another endpoin
 block job only after the pool operation fails. Keep `fetchClaimTtlMs` comfortably above `operationTimeoutMs` to leave
 time for database writes.
 
+With several `rpcUrls`, each `HeadWorker` tick and each `PipelineMetrics` snapshot request the latest block from every
+ready endpoint of the chain and use the valid block with the highest number. N ready endpoints mean N requests per tick
+and per chain snapshot, so account for this in provider quotas. Collecting responses takes at most 1 second, or
+`operationTimeoutMs` if it is shorter; a hanging endpoint can add this delay to every tick and snapshot. If no endpoint
+returns a valid block in time, Voryn performs a regular read with endpoint switches and the configured timeouts.
+
 Pool activity is emitted through the configured Voryn logger as `rpc_pool_request`, `rpc_pool_response`,
 `rpc_pool_error`, `rpc_pool_endpoint_switched`, `rpc_pool_endpoint_cooldown_started`, and
 `rpc_pool_endpoint_recovered`. Events include `chainId`, `endpointNumber`, and `hostname`, but never the full URL,
@@ -390,10 +396,13 @@ Field notes:
 
 - Top-level `observedAt`: when the whole snapshot was collected.
 - `chains[]`: one metrics object per configured `chainId`.
-- `latestBlock`: latest block reported by the configured block source.
+- `latestBlock`: latest block reported by the configured block source. For RPC with several `rpcUrls`, the highest valid
+  block among endpoints that responded in time.
 - `stages.head`: current head stage block and lag from `latestBlock`.
 - `stages.fetch`: current fetch stage block and lag from `latestBlock`.
 - `stages.sequencer`: current sequencer stage block and lag from `latestBlock`.
+- Stage lag in blocks can briefly be negative: workers and metrics read the latest block at different times, so metrics
+  may see an older height.
 - `maxLag`: maximum lag in blocks and seconds.
 - `freshness`: seconds since the latest pipeline update and latest fetch progress.
 - `blockStatusCounts`: counts of jobs in `pending`, `fetching`, `fetched`, `committed`, and `failed`.

@@ -73,6 +73,13 @@ RPC pool полностью повторяет допустимую операц
 ошибки pool operation. Оставляйте `fetchClaimTtlMs` заметно больше `operationTimeoutMs`, чтобы сохранить время на
 запись данных в БД.
 
+Если задано несколько `rpcUrls`, каждый tick `HeadWorker` и каждый snapshot `PipelineMetrics` запрашивают последний блок
+у всех готовых endpoint сети и берут корректный блок с наибольшим номером. При N готовых endpoint это N запросов за tick
+и за snapshot одной сети: учитывайте это в квотах провайдеров. Сбор ответов длится не дольше 1 секунды или
+`operationTimeoutMs`, если он меньше; зависший endpoint может добавлять эту задержку к каждому tick и snapshot. Если за
+это время нет ни одного корректного блока, Voryn выполняет обычное чтение с переключением endpoint и настроенными
+таймаутами.
+
 Активность pool попадает в настроенный logger Voryn как `rpc_pool_request`, `rpc_pool_response`, `rpc_pool_error`,
 `rpc_pool_endpoint_switched`, `rpc_pool_endpoint_cooldown_started` и `rpc_pool_endpoint_recovered`. События содержат
 `chainId`, `endpointNumber` и `hostname`, но не полный URL, query-параметры, данные авторизации или RPC payload.
@@ -388,10 +395,13 @@ await recovery.close();
 
 - Верхнеуровневый `observedAt`: время сбора всего snapshot.
 - `chains[]`: отдельный объект метрик для каждого настроенного `chainId`.
-- `latestBlock`: последний блок по данным настроенного block source.
+- `latestBlock`: последний блок по данным настроенного block source. Для RPC с несколькими `rpcUrls` это наибольший
+  корректный блок среди endpoint, ответивших вовремя.
 - `stages.head`: текущий блок стадии head и lag до `latestBlock`.
 - `stages.fetch`: текущий блок стадии fetch и lag до `latestBlock`.
 - `stages.sequencer`: текущий блок стадии sequencer и lag до `latestBlock`.
+- Lag стадий в блоках может ненадолго стать отрицательным: воркеры и метрики читают последний блок в разное время, поэтому
+  метрики могут увидеть более старую высоту.
 - `maxLag`: максимальный lag в блоках и секундах.
 - `freshness`: сколько секунд прошло с последнего обновления пайплайна и последнего fetch-прогресса.
 - `blockStatusCounts`: счетчики jobs в статусах `pending`, `fetching`, `fetched`, `committed` и `failed`.

@@ -1,4 +1,5 @@
 import type { Mocked } from "vitest";
+import { OperationTimeoutError, RpcPoolClosedError } from "@drillcoder/ethers-rpc-pool";
 import { Network } from "ethers";
 import { beforeEach, expect, test, vi } from "vitest";
 
@@ -18,10 +19,12 @@ interface MockPoolConfig {
     requestTimeoutMs: number;
 }
 
-const { mockProvidersByChain, mockPoolConfigs, mockPoolClose } = vi.hoisted(() => ({
+const { mockProvidersByChain, mockPoolConfigs, mockPoolClose, mockPollTimeouts, mockPollErrors } = vi.hoisted(() => ({
     mockProvidersByChain: new Map<number, Mocked<EthersProviderLike>[]>(),
     mockPoolConfigs: new Array<MockPoolConfig>(),
     mockPoolClose: vi.fn(async () => undefined),
+    mockPollTimeouts: new Array<number | undefined>(),
+    mockPollErrors: new Array<Error>(),
 }));
 
 vi.mock(import("@drillcoder/ethers-rpc-pool"), async (importOriginal) => {
@@ -33,6 +36,25 @@ vi.mock(import("@drillcoder/ethers-rpc-pool"), async (importOriginal) => {
             mockPoolConfigs.push(config);
             return {
                 close: mockPoolClose,
+                executeOnEach: async <TResult>(
+                    chainId: number,
+                    callback: (provider: EthersProviderLike) => Promise<TResult>,
+                    options?: { timeoutMs?: number },
+                ) => {
+                    mockPollTimeouts.push(options?.timeoutMs);
+                    const pollError = mockPollErrors.shift();
+                    if (pollError !== undefined) {
+                        throw pollError;
+                    }
+
+                    const providers = mockProvidersByChain.get(chainId) ?? [];
+                    const results = await Promise.allSettled(providers.map(async (provider) => callback(provider)));
+                    return results.map((result, index) => ({
+                        ...result,
+                        endpointNumber: index + 1,
+                        hostname: "rpc.example",
+                    }));
+                },
                 executeWithRetry: async <TResult>(
                     chainId: number,
                     callback: (provider: EthersProviderLike) => Promise<TResult>,
@@ -65,7 +87,6 @@ const hash = (char: string): string => `0x${char.repeat(64)}`;
 const address = (char: string): string => `0x${char.repeat(40)}`;
 
 const createProviderMock = (): Mocked<EthersProviderLike> => ({
-    getBlockNumber: vi.fn(),
     getBlock: vi.fn(),
     getTransaction: vi.fn(),
     getLogs: vi.fn(),
@@ -102,17 +123,28 @@ const createLoggerMock = (): Mocked<Logger> => ({
     error: vi.fn(),
 });
 
+const createLatestBlock = (number: number, blockHash: string | null = hash("a")): EthersBlockLike => ({
+    number,
+    hash: blockHash,
+    parentHash: hash("b"),
+    timestamp: 1000,
+    transactions: [],
+    prefetchedTransactions: [],
+});
+
 beforeEach(() => {
     mockProvidersByChain.clear();
     mockPoolConfigs.length = 0;
     mockPoolClose.mockClear();
+    mockPollTimeouts.length = 0;
+    mockPollErrors.length = 0;
 });
 
 test("maps latest block, transactions and logs from ethers provider", async () => {
     const logCalls: Array<{ blockHash: string }> = [];
 
     const provider = createProviderMock();
-    provider.getBlockNumber.mockResolvedValue(120);
+    provider.getBlock.mockResolvedValue(createLatestBlock(120));
     provider._wrapBlock.mockImplementation(() => {
         const transaction: EthersTransactionLike = {
             chainId: 7n,
@@ -189,7 +221,7 @@ test("maps latest block, transactions and logs from ethers provider", async () =
             index: 3,
         }],
     });
-    expect(provider.getBlock.mock.calls).toEqual([]);
+    expect(provider.getBlock.mock.calls).toEqual([["latest", false]]);
     expect(provider.send.mock.calls).toEqual([["eth_getBlockByNumber", ["0xc", true]]]);
     expect(provider._wrapBlock.mock.calls).toEqual([[{}, Network.from(7)]]);
     expect(logCalls).toEqual([{ blockHash: hash("a") }]);
@@ -337,11 +369,12 @@ test("falls back to getTransaction when prefetched transactions are unavailable"
 
 test("reads latest block number from a single provider", async () => {
     const provider = createProviderMock();
-    provider.getBlockNumber.mockResolvedValue(999);
+    provider.getBlock.mockResolvedValue(createLatestBlock(999));
 
     const source = await createSource(provider, 42n);
 
     await expect(source.getLatestBlockNumber(42)).resolves.toBe(999);
+    expect(mockPollTimeouts).toEqual([]);
 });
 
 test("creates pool with network config and timeout defaults", async () => {
@@ -453,13 +486,13 @@ test("maps safe pool events to stable Voryn log events", async () => {
 
 test("passes through a local callback error without trying another endpoint", async () => {
     const provider = createProviderMock();
-    provider.getBlockNumber.mockRejectedValue(new Error("application failure"));
+    provider.getBlock.mockRejectedValue(new Error("application failure"));
     const fallbackProvider = createProviderMock();
     const source = await createSource(provider, 42n, fallbackProvider);
 
-    await expect(source.getLatestBlockNumber(42)).rejects.toThrow("application failure");
+    await expect(source.getBlock(42, 10)).rejects.toThrow("application failure");
 
-    expect(fallbackProvider.getBlockNumber.mock.calls).toHaveLength(0);
+    expect(fallbackProvider.getBlock.mock.calls).toHaveLength(0);
 });
 
 test("throws when pool network is missing", async () => {
@@ -517,6 +550,94 @@ test("reads latest block without validating requested number", async () => {
     });
 
     expect(provider.getBlock.mock.calls).toEqual([["latest", false]]);
+});
+
+test.each([
+    { name: "first endpoint is ahead", first: createLatestBlock(42), second: createLatestBlock(37) },
+    { name: "second endpoint is ahead", first: createLatestBlock(37), second: createLatestBlock(42) },
+    { name: "higher block has no hash", first: createLatestBlock(900, null), second: createLatestBlock(42) },
+    { name: "first endpoint has no block", first: null, second: createLatestBlock(42) },
+])("polls every endpoint for the latest block when $name", async ({ first, second }) => {
+    const provider = createProviderMock();
+    provider.getBlock.mockResolvedValue(first);
+    const fallbackProvider = createProviderMock();
+    fallbackProvider.getBlock.mockResolvedValue(second);
+    const source = await createSource(provider, 7n, fallbackProvider);
+
+    await expect(source.getLatestBlock(7)).resolves.toMatchObject({ number: 42, hash: hash("a") });
+    await expect(source.getLatestBlockNumber(7)).resolves.toBe(42);
+
+    expect(provider.getBlock.mock.calls).toEqual([["latest", false], ["latest", false]]);
+    expect(fallbackProvider.getBlock.mock.calls).toEqual([["latest", false], ["latest", false]]);
+    expect(mockPollTimeouts).toEqual([1_000, 1_000]);
+});
+
+test("keeps the latest block when another endpoint fails", async () => {
+    const provider = createProviderMock();
+    provider.getBlock.mockRejectedValue(new Error("unavailable"));
+    const fallbackProvider = createProviderMock();
+    fallbackProvider.getBlock.mockResolvedValue(createLatestBlock(42));
+    const source = await createSource(provider, 7n, fallbackProvider);
+
+    await expect(source.getLatestBlockNumber(7)).resolves.toBe(42);
+});
+
+test("prefers the first endpoint when latest block numbers are equal", async () => {
+    const provider = createProviderMock();
+    provider.getBlock.mockResolvedValue(createLatestBlock(42, hash("c")));
+    const fallbackProvider = createProviderMock();
+    fallbackProvider.getBlock.mockResolvedValue(createLatestBlock(42, hash("d")));
+    const source = await createSource(provider, 7n, fallbackProvider);
+
+    await expect(source.getLatestBlock(7)).resolves.toMatchObject({ hash: hash("c") });
+});
+
+test("falls back to a regular read when no endpoint returns the latest block", async () => {
+    const provider = createProviderMock();
+    provider.getBlock.mockResolvedValueOnce(null).mockResolvedValue(createLatestBlock(42));
+    const fallbackProvider = createProviderMock();
+    fallbackProvider.getBlock.mockResolvedValue(null);
+    const source = await createSource(provider, 7n, fallbackProvider);
+
+    await expect(source.getLatestBlockNumber(7)).resolves.toBe(42);
+
+    expect(provider.getBlock.mock.calls).toHaveLength(2);
+    expect(fallbackProvider.getBlock.mock.calls).toHaveLength(1);
+});
+
+test("falls back to a regular read when no endpoint becomes ready for polling", async () => {
+    const provider = createProviderMock();
+    provider.getBlock.mockResolvedValue(createLatestBlock(42));
+    const source = await createSource(provider, 7n, createProviderMock());
+    mockPollErrors.push(new OperationTimeoutError(7, 1_000));
+
+    await expect(source.getLatestBlockNumber(7)).resolves.toBe(42);
+
+    expect(provider.getBlock.mock.calls).toHaveLength(1);
+});
+
+test("passes through a latest block polling error", async () => {
+    const provider = createProviderMock();
+    const source = await createSource(provider, 7n, createProviderMock());
+    mockPollErrors.push(new RpcPoolClosedError());
+
+    await expect(source.getLatestBlockNumber(7)).rejects.toBeInstanceOf(RpcPoolClosedError);
+
+    expect(provider.getBlock.mock.calls).toHaveLength(0);
+});
+
+test("limits latest block polling by the operation timeout", async () => {
+    const provider = createProviderMock();
+    provider.getBlock.mockResolvedValue(createLatestBlock(42));
+    mockProvidersByChain.set(7, [provider, provider]);
+    const source = await EthersBlockSource.create({
+        networks: [{ chainId: 7, rpcUrls: ["https://rpc.example", "https://fallback.example"] }],
+        operationTimeoutMs: 400,
+    });
+
+    await expect(source.getLatestBlockNumber(7)).resolves.toBe(42);
+
+    expect(mockPollTimeouts).toEqual([400]);
 });
 
 test("throws when block is missing", async () => {

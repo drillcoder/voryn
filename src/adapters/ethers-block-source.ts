@@ -1,4 +1,4 @@
-import { RpcEndpointDataError, RpcPoolManager } from "@drillcoder/ethers-rpc-pool";
+import { OperationTimeoutError, RpcEndpointDataError, RpcPoolManager } from "@drillcoder/ethers-rpc-pool";
 import type { RpcPoolLoggerEvent } from "@drillcoder/ethers-rpc-pool";
 import { toQuantity } from "ethers";
 import type { Block, Log, Network, TransactionResponse } from "ethers";
@@ -31,8 +31,6 @@ export type EthersBlockLike = Pick<
 };
 
 export interface EthersProviderLike {
-    getBlockNumber(): Promise<BlockNumber>;
-
     getBlock(blockNumber: BlockNumber | "latest", prefetchTxs?: boolean): Promise<EthersBlockLike | null>;
 
     getTransaction(hash: string): Promise<EthersTransactionLike | null>;
@@ -55,10 +53,13 @@ export interface EthersBlockSourceOptions {
 
 const DEFAULT_RPC_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_RPC_OPERATION_TIMEOUT_MS = 60_000;
+const LATEST_BLOCK_POLL_TIMEOUT_MS = 1_000;
 
 export class EthersBlockSource implements BlockSource {
     private constructor(
         private readonly pool: RpcPoolManager,
+        private readonly multiEndpointChainIds: ReadonlySet<ChainId>,
+        private readonly latestBlockPollTimeoutMs: number,
     ) {
     }
 
@@ -82,7 +83,15 @@ export class EthersBlockSource implements BlockSource {
             },
         });
 
-        return new EthersBlockSource(pool);
+        const multiEndpointChainIds = new Set(
+            networks.filter(({ rpcUrls }) => rpcUrls.length > 1).map(({ chainId }) => chainId),
+        );
+
+        return new EthersBlockSource(
+            pool,
+            multiEndpointChainIds,
+            Math.min(LATEST_BLOCK_POLL_TIMEOUT_MS, operationTimeoutMs),
+        );
     }
 
     async close(): Promise<void> {
@@ -90,17 +99,19 @@ export class EthersBlockSource implements BlockSource {
     }
 
     async getLatestBlockNumber(chainId: ChainId): Promise<BlockNumber> {
-        return this.pool.executeWithRetry(
-            chainId,
-            async (provider) => provider.getBlockNumber(),
-        );
+        const block = await this.getLatestBlock(chainId);
+        return block.number;
     }
 
     async getLatestBlock(chainId: ChainId): Promise<ChainBlock> {
-        return this.pool.executeWithRetry(chainId, async (provider) => {
-            const block = await provider.getBlock("latest", false);
-            return this.mapBlock(chainId, block, "latest");
-        });
+        const polledBlock = this.multiEndpointChainIds.has(chainId)
+            ? await this.pollLatestBlock(chainId)
+            : null;
+
+        return polledBlock ?? this.pool.executeWithRetry(
+            chainId,
+            async (provider) => this.loadLatestBlock(provider, chainId),
+        );
     }
 
     async getBlock(chainId: ChainId, blockNumber: BlockNumber): Promise<ChainBlock> {
@@ -115,6 +126,35 @@ export class EthersBlockSource implements BlockSource {
             chainId,
             async (provider) => this.loadBlockData(provider, chainId, blockNumber),
         );
+    }
+
+    private async pollLatestBlock(chainId: ChainId): Promise<ChainBlock | null> {
+        try {
+            const results = await this.pool.executeOnEach(
+                chainId,
+                async (provider) => this.loadLatestBlock(provider, chainId),
+                { timeoutMs: this.latestBlockPollTimeoutMs },
+            );
+
+            return results.reduce<ChainBlock | null>((highest, result) => {
+                if (result.status === "rejected") {
+                    return highest;
+                }
+
+                return highest === null || result.value.number > highest.number ? result.value : highest;
+            }, null);
+        } catch (error) {
+            if (error instanceof OperationTimeoutError) {
+                return null;
+            }
+
+            throw error;
+        }
+    }
+
+    private async loadLatestBlock(provider: EthersProviderLike, chainId: ChainId): Promise<ChainBlock> {
+        const block = await provider.getBlock("latest", false);
+        return this.mapBlock(chainId, block, "latest");
     }
 
     private async loadBlockData(
