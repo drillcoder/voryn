@@ -10,7 +10,7 @@ import { validatePostgresSchema } from "../../../src/postgres/schema.js";
 import { PostgresTransactionManager } from "../../../src/postgres/transaction-manager.js";
 import { PostgresEventsRepository } from "../../../src/repositories/postgres/events-repository.js";
 import { PostgresTransactionsRepository } from "../../../src/repositories/postgres/transactions-repository.js";
-import { getRequiredDatabaseUrl } from "../helpers/test-db.js";
+import { createTestPool, getRequiredDatabaseUrl } from "../helpers/test-db.js";
 
 const execFileAsync = promisify(execFile);
 const BASE_DATABASE_URL = getRequiredDatabaseUrl();
@@ -32,7 +32,7 @@ describe("integration postgres schema apply script", () => {
                 },
             );
 
-            const checkPool = new Pool({ connectionString: db.databaseUrl });
+            const checkPool = createTestPool(db.databaseUrl);
             try {
                 await expect(hasTable(checkPool, "voryn_chain_cursor")).resolves.toBe(true);
                 await expect(hasTable(checkPool, "voryn_block_jobs")).resolves.toBe(true);
@@ -53,7 +53,7 @@ describe("integration postgres schema apply script", () => {
 
     test("schema can be applied again and accepts chain and range partitions", async () => {
         const db = await createEmptyDatabase(BASE_DATABASE_URL);
-        const pool = new Pool({ connectionString: db.databaseUrl });
+        const pool = createTestPool(db.databaseUrl);
 
         try {
             const schemaSql = await readFile("src/sql/postgres-schema.sql", "utf8");
@@ -78,7 +78,7 @@ describe("integration postgres schema apply script", () => {
 
     test("schema does not convert an existing regular events table", async () => {
         const db = await createEmptyDatabase(BASE_DATABASE_URL);
-        const pool = new Pool({ connectionString: db.databaseUrl });
+        const pool = createTestPool(db.databaseUrl);
 
         try {
             await pool.query(

@@ -41,6 +41,17 @@ export function getRequiredDatabaseUrl(): string {
     return value;
 }
 
+export function createTestPool(databaseUrl: string): Pool {
+    const pool = new Pool({ connectionString: databaseUrl });
+    pool.on("error", (error: Error) => {
+        if (!isPostgresTerminationError(error)) {
+            throw error;
+        }
+    });
+
+    return pool;
+}
+
 export async function createIsolatedDbContext(databaseUrlRaw: string): Promise<IsolatedDbContext> {
     const databaseUrl = new URL(databaseUrlRaw);
     const adminDatabaseUrl = new URL(databaseUrlRaw);
@@ -55,12 +66,7 @@ export async function createIsolatedDbContext(databaseUrlRaw: string): Promise<I
     await adminPool.query(`CREATE DATABASE ${quoteIdentifier(testDatabaseName)}`);
 
     databaseUrl.pathname = `/${testDatabaseName}`;
-    const pool = new Pool({ connectionString: databaseUrl.toString() });
-    pool.on("error", (error: Error) => {
-        if (!isPostgresTerminationError(error)) {
-            throw error;
-        }
-    });
+    const pool = createTestPool(databaseUrl.toString());
 
     const schemaSql = await readFile("src/sql/postgres-schema.sql", "utf8");
     await pool.query(schemaSql);
